@@ -1,0 +1,10 @@
+{
+  "name": "roaster_core",
+  "version": "1.0.0",
+  "description": "Lógica do torrador independente de hardware: PID, RoR, perfis, FSM, detector de crack (FFT), cor, protocolos e segurança.",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "flags": "-std=gnu++17"
+  }
+}

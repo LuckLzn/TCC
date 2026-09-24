@@ -1,0 +1,228 @@
+#include <unity.h>
+
+#include "default_profiles.h"
+#include "fsm.h"
+
+using namespace roaster;
+
+void setUp() {}
+void tearDown() {}
+
+struct Harness {
+  RoastFsm fsm;
+  FsmInputs in;
+  FsmOutputs out;
+  float t = 0.0f;
+
+  Harness() {
+    fsm.setProfile(profile_mtmt());
+    in.bt_c = 25.0f;
+  }
+  FsmOutputs tick() {
+    in.t_s = t;
+    out = fsm.step(in);
+    in = FsmInputs{0.0f, in.bt_c, in.pops_in_window, in.color_valid, in.hue_deg, in.fault};
+    t += 1.0f;
+    return out;
+  }
+};
+
+void test_idle_does_nothing() {
+  Harness h;
+  FsmOutputs o = h.tick();
+  TEST_ASSERT_TRUE(o.state == State::Idle);
+  TEST_ASSERT_TRUE(o.heater == HeaterMode::Off);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, o.fan_pct);
+}
+
+void test_full_roast_with_acoustic_first_crack() {
+  Harness h;
+  h.in.cmd_start = true;
+  FsmOutputs o = h.tick();
+  TEST_ASSERT_TRUE(o.state == State::Preheat);
+  TEST_ASSERT_TRUE(o.event == RoastEvent::Start);
+  TEST_ASSERT_EQUAL_FLOAT(155.0f, o.sp_c);
+  TEST_ASSERT_FALSE(o.preheat_ready);
+  h.in.bt_c = 154.0f;
+  TEST_ASSERT_TRUE(h.tick().preheat_ready);
+
+  h.in.cmd_charge = true;
+  h.in.bt_c = 80.0f;
+  o = h.tick();
+  TEST_ASSERT_TRUE(o.state == State::Drying);
+  TEST_ASSERT_TRUE(o.event == RoastEvent::Charge);
+  TEST_ASSERT_EQUAL_FLOAT(95.0f, o.sp_c);  // SP(0) do MTMT
+  const float t_charge = h.t - 1.0f;
+
+  for (int i = 0; i < 100; ++i) h.tick();
+  h.in.bt_c = 161.0f;
+  TEST_ASSERT_TRUE(h.tick().event == RoastEvent::DryEnd);
+  TEST_ASSERT_TRUE(h.fsm.state() == State::Maillard);
+
+  // Estalos abaixo da temperatura de armar são ignorados (falso positivo).
+  h.in.pops_in_window = 5;
+  h.in.bt_c = 185.0f;
+  o = h.tick();
+  TEST_ASSERT_TRUE(o.state == State::Maillard);
+  TEST_ASSERT_FALSE(o.crack_armed);
+
+  // Avança até t_roast = 480 s e sobe a BT acima de 190 °C: FC homologado.
+  while (h.t - t_charge < 480.0f) {
+    h.in.pops_in_window = 0;
+    h.tick();
+  }
+  h.in.bt_c = 196.0f;
+  h.in.pops_in_window = 2;
+  o = h.tick();
+  TEST_ASSERT_TRUE(o.crack_armed);
+  TEST_ASSERT_TRUE(o.state == State::Maillard);  // 2 < 3 estalos
+  h.in.pops_in_window = 3;
+  o = h.tick();
+  TEST_ASSERT_TRUE(o.event == RoastEvent::FirstCrack);
+  TEST_ASSERT_TRUE(o.state == State::Development);
+  const float fc = o.fc_time_s;
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, 482.0f, fc);
+  TEST_ASSERT_EQUAL_FLOAT(196.0f, o.sp_c);  // SP re-ancorado na BT do FC
+
+  // Após 60 s o SP subiu dev_ror (6 °C/min).
+  h.in.pops_in_window = 0;
+  for (int i = 0; i < 59; ++i) h.tick();
+  o = h.tick();
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 202.0f, o.sp_c);
+
+  // Corte pelo DTR: t_dev = 0,2 * fc / 0,8
+  const float t_dev = 0.2f * fc / 0.8f;
+  while (h.fsm.state() == State::Development) o = h.tick();
+  TEST_ASSERT_TRUE(o.event == RoastEvent::Drop);
+  TEST_ASSERT_TRUE(o.drop_reason == DropReason::Dtr);
+  TEST_ASSERT_TRUE(o.heater == HeaterMode::Off);
+  TEST_ASSERT_EQUAL_FLOAT(100.0f, o.fan_pct);
+  TEST_ASSERT_FLOAT_WITHIN(1.01f, t_dev, o.dev_time_s);
+  TEST_ASSERT_FLOAT_WITHIN(0.005f, 0.20f, o.dtr);
+
+  h.in.bt_c = 49.0f;
+  o = h.tick();
+  TEST_ASSERT_TRUE(o.state == State::Done);
+  TEST_ASSERT_TRUE(o.event == RoastEvent::CoolEnd);
+  TEST_ASSERT_FLOAT_WITHIN(0.005f, 0.20f, o.dtr);  // tempos do lote ficam congelados
+}
+
+void test_fallback_first_crack_by_temperature() {
+  Harness h;
+  h.in.cmd_start = true;
+  h.tick();
+  h.in.cmd_charge = true;
+  h.tick();
+  h.in.bt_c = 170.0f;
+  h.tick();
+  TEST_ASSERT_TRUE(h.fsm.state() == State::Maillard);
+  h.in.bt_c = 212.5f;
+  FsmOutputs o = h.tick();
+  TEST_ASSERT_TRUE(o.event == RoastEvent::FirstCrackFallback);
+  TEST_ASSERT_TRUE(o.state == State::Development);
+
+  // Fallback também no fim da curva, mesmo sem atingir a temperatura limite.
+  Harness h2;
+  h2.in.cmd_start = true;
+  h2.tick();
+  h2.in.cmd_charge = true;
+  h2.tick();
+  h2.in.bt_c = 205.0f;
+  while (h2.fsm.state() != State::Development && h2.t < 1000.0f) o = h2.tick();
+  TEST_ASSERT_TRUE(o.event == RoastEvent::FirstCrackFallback);
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, profile_mtmt().endTime(), o.fc_time_s);
+}
+
+void test_drop_by_color_and_max_temp() {
+  Harness h;
+  Profile p = profile_mtmt();
+  p.drop_hue_deg = 20.0f;
+  h.fsm.setProfile(p);
+  h.in.cmd_start = true;
+  h.tick();
+  h.in.cmd_charge = true;
+  h.tick();
+  h.in.bt_c = 185.0f;
+  for (int i = 0; i < 400; ++i) h.tick();  // -> Maillard, FC só aos ~400 s
+  h.in.bt_c = 200.0f;
+  h.in.pops_in_window = 3;
+  h.tick();  // -> Development
+  h.in.pops_in_window = 0;
+  h.in.color_valid = true;
+  h.in.hue_deg = 19.0f;
+  FsmOutputs o = h.tick();
+  TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
+
+  Harness h2;
+  h2.in.cmd_start = true;
+  h2.tick();
+  h2.in.cmd_charge = true;
+  h2.tick();
+  h2.in.bt_c = 185.0f;
+  for (int i = 0; i < 400; ++i) h2.tick();
+  h2.in.bt_c = 200.0f;
+  h2.in.pops_in_window = 3;
+  h2.tick();
+  h2.in.bt_c = 223.0f;
+  o = h2.tick();
+  TEST_ASSERT_TRUE(o.drop_reason == DropReason::MaxTemp);
+}
+
+void test_fault_from_any_state_and_reset() {
+  Harness h;
+  h.in.cmd_start = true;
+  h.tick();
+  h.in.fault = Fault::TcOpen;
+  FsmOutputs o = h.tick();
+  TEST_ASSERT_TRUE(o.state == State::Fault);
+  TEST_ASSERT_TRUE(o.event == RoastEvent::Fault);
+  TEST_ASSERT_TRUE(o.heater == HeaterMode::Off);
+  TEST_ASSERT_EQUAL_FLOAT(100.0f, o.fan_pct);
+  h.in.cmd_reset = true;  // falha ainda presente
+  TEST_ASSERT_TRUE(h.tick().state == State::Fault);
+  h.in.fault = Fault::None;
+  h.in.cmd_reset = true;
+  TEST_ASSERT_TRUE(h.tick().state == State::Idle);
+}
+
+void test_step_test_manual_and_abort() {
+  Harness h;
+  h.in.cmd_step = true;
+  h.in.cmd_pct = 60.0f;
+  FsmOutputs o = h.tick();
+  TEST_ASSERT_TRUE(o.state == State::StepTest);
+  TEST_ASSERT_TRUE(o.heater == HeaterMode::OpenLoop);
+  TEST_ASSERT_EQUAL_FLOAT(60.0f, o.open_loop_pct);
+  TEST_ASSERT_TRUE(o.fan_pct > 0.0f);
+  h.in.cmd_abort = true;
+  o = h.tick();
+  TEST_ASSERT_TRUE(o.state == State::Cooling);
+  TEST_ASSERT_TRUE(o.heater == HeaterMode::Off);
+
+  Harness m;
+  m.in.cmd_manual = true;
+  m.in.cmd_pct = 30.0f;
+  TEST_ASSERT_TRUE(m.tick().state == State::Manual);
+  m.in.cmd_manual = true;
+  m.in.cmd_pct = 45.0f;
+  TEST_ASSERT_EQUAL_FLOAT(45.0f, m.tick().open_loop_pct);
+}
+
+void test_invalid_profile_does_not_start() {
+  Harness h;
+  h.fsm.setProfile(Profile());
+  h.in.cmd_start = true;
+  TEST_ASSERT_TRUE(h.tick().state == State::Idle);
+}
+
+int main(int, char**) {
+  UNITY_BEGIN();
+  RUN_TEST(test_idle_does_nothing);
+  RUN_TEST(test_full_roast_with_acoustic_first_crack);
+  RUN_TEST(test_fallback_first_crack_by_temperature);
+  RUN_TEST(test_drop_by_color_and_max_temp);
+  RUN_TEST(test_fault_from_any_state_and_reset);
+  RUN_TEST(test_step_test_manual_and_abort);
+  RUN_TEST(test_invalid_profile_does_not_start);
+  return UNITY_END();
+}
