@@ -31,7 +31,8 @@ enum class CmdType {
   Fan,      // FAN;<pct>
   Gains,    // GAINS;kp;ki;kd
   Model,    // MODEL;K;tau;theta;Tamb  (feedforward)
-  Crack,    // CRACK;threshold;min_ratio
+  Crack,    // CRACK;threshold;band_over_low
+  ZcOffset, // ZCOFF;<us> atraso do detector de zero do módulo dimmer
   Save,     // grava configuração na NVS
   Status,   // imprime configuração
   Help,

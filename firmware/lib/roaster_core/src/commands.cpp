@@ -20,7 +20,7 @@ const Entry kTable[] = {
     {"MODE", CmdType::Mode},     {"START", CmdType::Start},   {"CHARGE", CmdType::Charge},
     {"DROP", CmdType::Drop},     {"ABORT", CmdType::Abort},   {"RESET", CmdType::Reset},
     {"STEP", CmdType::Step},     {"MANUAL", CmdType::Manual}, {"FAN", CmdType::Fan},
-    {"GAINS", CmdType::Gains},   {"MODEL", CmdType::Model},   {"CRACK", CmdType::Crack},
+    {"GAINS", CmdType::Gains},   {"MODEL", CmdType::Model},   {"CRACK", CmdType::Crack},   {"ZCOFF", CmdType::ZcOffset},
     {"SAVE", CmdType::Save},     {"STATUS", CmdType::Status}, {"HELP", CmdType::Help},
 };
 
