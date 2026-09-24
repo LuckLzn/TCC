@@ -57,6 +57,7 @@ Settings g_settings;
 CamSample g_cam;
 uint32_t g_cam_rx_ms = 0;
 uint32_t g_cam_lines = 0, g_cam_bad = 0;
+char g_cam_info[120] = "";  // última linha "#..." enviada pela câmera (resposta a INFO)
 
 QueueHandle_t g_cmd_q;  // Command: CommTask/botão -> ControlTask
 QueueHandle_t g_pop_q;  // uint32_t (millis do estalo): AudioTask -> ControlTask
@@ -356,6 +357,9 @@ void camRxTask(void*) {
         } else if (n > 0 && line[0] == '$') {
           Lock l;
           g_cam_bad++;
+        } else if (n > 0 && line[0] == '#') {
+          Lock l;
+          strncpy(g_cam_info, line, sizeof(g_cam_info) - 1);
         }
         n = 0;
       } else if (n < sizeof(line) - 1) {
@@ -391,12 +395,14 @@ void printStatus() {
   Settings s;
   Telemetry t;
   uint32_t lines, bad;
+  char info[sizeof(g_cam_info)];
   {
     Lock l;
     s = g_settings;
     t = g_tel;
     lines = g_cam_lines;
     bad = g_cam_bad;
+    memcpy(info, g_cam_info, sizeof(info));
   }
   Serial.printf("# estado=%s perfil=%s BT=%.2f SP=%.2f pot=%.1f%% fan=%.1f%% falha=%s pronto=%d\n",
                 stateName(t.state), s.profile, t.bt, t.sp, t.heater, t.fan, faultName(t.fault),
@@ -411,6 +417,7 @@ void printStatus() {
   Serial.printf("# camera ok=%d linhas=%lu erros=%lu H=%.1f | modo=%s\n", t.cam_ok,
                 static_cast<unsigned long>(lines), static_cast<unsigned long>(bad), t.cam.h,
                 s.artisan_mode ? "ARTISAN" : "LOG");
+  if (info[0]) Serial.println(info);
 }
 
 void printHelp() {
@@ -418,10 +425,16 @@ void printHelp() {
       "# Comandos: START;<HTST|MTMT|LTLT>  CHARGE  DROP  ABORT  RESET  STEP;<pct>  MANUAL;<pct>\n"
       "#           FAN;<pct> (FAN sem valor = automático)  GAINS;kp;ki;kd  MODEL;K;tau;theta;Tamb\n"
       "#           CRACK;thr;band_over_low  ZCOFF;<us>  SAVE  STATUS  MODE;<LOG|ARTISAN>\n"
+      "#           CAM:<cmd> repassa para a câmera (LOCK, EXP;aec;agc, ROI;x;y;w;h, LED;pct, SAVE, INFO)\n"
       "# Artisan (TC4): READ CHAN UNITS FILT OT1 OT2");
 }
 
 void handleLine(const char* line) {
+  if (strncasecmp(line, "CAM:", 4) == 0) {
+    Serial2.print(line + 4);
+    Serial2.print('\n');
+    return;
+  }
   Command c;
   if (!parseCommand(line, c)) {
     bool artisan;
