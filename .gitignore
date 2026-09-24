@@ -3,7 +3,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-data/*.csv
-!data/exemplo*.csv
+data/*
+!data/.gitkeep
 *.png
 !docs/img/*.png

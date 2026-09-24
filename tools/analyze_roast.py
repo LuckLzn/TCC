@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Fase 4: métricas de uma torra a partir do CSV do serial_logger.py.
+
+Calcula (seção 3.5.4):
+  - IAE (eq. 7) e erro absoluto médio/máximo entre SP e BT na torra, ignorando
+    os primeiros --settle segundos após a carga (transitório da carga fria);
+  - tempo até o first crack e origem da detecção (FC acústico ou FC_FALLBACK);
+  - tempo total, tempo de desenvolvimento e DTR;
+  - cor final (média das últimas amostras válidas da câmera antes do DROP);
+  - perda de massa, se as massas forem informadas;
+  - erro da detecção automática frente à anotação manual (--fc-manual).
+
+    python tools/analyze_roast.py data/mtmt_lote1_....csv --mass-in 50 --mass-out 42.6 --fc-manual 512 --plot
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from roast_common import ROAST_STATES, event_time, iae, load_log
+
+
+def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = None,
+            mass_out: float | None = None, fc_manual_s: float | None = None,
+            color_samples: int = 5) -> dict:
+    t_charge = event_time(df, "CHARGE")
+    if t_charge is None:
+        raise ValueError("evento CHARGE não encontrado: o arquivo é de uma torra?")
+    t_fc_abs = event_time(df, "FC", "FC_FALLBACK")
+    fc_source = None
+    if t_fc_abs is not None:
+        fc_source = "acustico" if (df.loc[df["t"] == t_fc_abs, "event"] == "FC").any() else "fallback"
+    t_drop_abs = event_time(df, "DROP")
+
+    roast = df[df["state"].isin(ROAST_STATES)]
+    track = roast[(roast["t"] - t_charge) >= settle_s]
+    e = (track["sp"] - track["bt"]).to_numpy()
+    ts = float(np.median(np.diff(df["t"]))) if len(df) > 1 else 1.0
+
+    out: dict = {
+        "profile_states": sorted(df["state"].unique().tolist()),
+        "t_charge_s": t_charge,
+        "iae_c_s": iae(track["sp"], track["bt"], ts) if len(track) else math.nan,
+        "mean_abs_err_c": float(np.mean(np.abs(e))) if len(e) else math.nan,
+        "max_abs_err_c": float(np.max(np.abs(e))) if len(e) else math.nan,
+        "fc_time_s": (t_fc_abs - t_charge) if t_fc_abs is not None else None,
+        "fc_source": fc_source,
+        "fc_bt_c": float(df.loc[df["t"] == t_fc_abs, "bt"].iloc[0]) if t_fc_abs is not None else None,
+        "drop_time_s": (t_drop_abs - t_charge) if t_drop_abs is not None else None,
+        "drop_reason": (df.loc[df["t"] == t_drop_abs, "drop"].iloc[0] if t_drop_abs is not None else None),
+        "drop_bt_c": float(df.loc[df["t"] == t_drop_abs, "bt"].iloc[0]) if t_drop_abs is not None else None,
+    }
+    if out["fc_time_s"] is not None and out["drop_time_s"]:
+        dev = out["drop_time_s"] - out["fc_time_s"]
+        out["dev_time_s"] = dev
+        out["dtr"] = dev / out["drop_time_s"]
+    else:
+        out["dev_time_s"] = None
+        out["dtr"] = None
+
+    before_drop = df if t_drop_abs is None else df[df["t"] <= t_drop_abs]
+    cam = before_drop[before_drop["cam_ok"] == 1].tail(color_samples)
+    for col in ("hue", "sat", "val", "L", "a", "b"):
+        out[f"final_{col}"] = float(cam[col].mean()) if len(cam) else None
+
+    if mass_in and mass_out:
+        out["mass_loss_pct"] = 100.0 * (mass_in - mass_out) / mass_in
+    if fc_manual_s is not None and out["fc_time_s"] is not None:
+        out["fc_manual_s"] = fc_manual_s
+        out["fc_error_s"] = out["fc_time_s"] - fc_manual_s
+    faults = sorted(set(df["fault"]) - {"NONE", ""})
+    out["faults"] = faults
+    return out
+
+
+def plot_log(df: pd.DataFrame, path: Path, title: str = "") -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    t_charge = event_time(df, "CHARGE") or 0.0
+    t = df["t"] - t_charge
+    fig, (a1, a2, a3) = plt.subplots(3, 1, figsize=(10, 8), sharex=True,
+                                     gridspec_kw={"height_ratios": [3, 1.3, 1.3]})
+    a1.plot(t, df["sp"].where(df["sp"] > 0), "k--", lw=1.2, label="SP")
+    a1.plot(t, df["bt"], color="#b5451b", lw=1.6, label="BT")
+    a1.set_ylabel("temperatura [°C]")
+    ax_r = a1.twinx()
+    ax_r.plot(t, df["ror"], color="#2a6fb0", lw=1, alpha=0.8, label="RoR")
+    ax_r.set_ylabel("RoR [°C/min]", color="#2a6fb0")
+    ax_r.set_ylim(-10, 40)  # o pico logo após a carga não interessa (como no Artisan)
+    for _, row in df[df["event"] != ""].iterrows():
+        x = row["t"] - t_charge
+        for ax in (a1, a2, a3):
+            ax.axvline(x, color="0.6", lw=0.8, ls=":")
+        a1.annotate(row["event"], (x, a1.get_ylim()[1]), rotation=90, va="top", ha="right", fontsize=8)
+    a1.legend(loc="upper left")
+    a1.grid(alpha=0.3)
+    a2.plot(t, df["heater"], color="#c0392b", lw=1, label="resistência")
+    a2.plot(t, df["fan"], color="#16a085", lw=1, label="soprador")
+    a2.set_ylabel("[%]")
+    a2.legend(loc="upper left", fontsize=8)
+    a2.grid(alpha=0.3)
+    cam = df["cam_ok"] == 1
+    a3.plot(t[cam], df.loc[cam, "hue"], color="#8e5b2c", lw=1.2, label="matiz H [°]")
+    a3.set_ylabel("H [°]")
+    a3.set_xlabel("tempo desde a carga [s]")
+    a3.grid(alpha=0.3)
+    fig.suptitle(title)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("csv", type=Path)
+    ap.add_argument("--settle", type=float, default=60.0, help="s ignorados após a carga")
+    ap.add_argument("--mass-in", type=float, help="massa de café verde [g]")
+    ap.add_argument("--mass-out", type=float, help="massa após a torra [g]")
+    ap.add_argument("--fc-manual", type=float, help="FC anotado pelo operador [s desde a carga]")
+    ap.add_argument("--plot", action="store_true")
+    args = ap.parse_args(argv)
+
+    df = load_log(args.csv)
+    res = analyze(df, args.settle, args.mass_in, args.mass_out, args.fc_manual)
+    res["file"] = args.csv.name
+    for k, v in res.items():
+        print(f"{k:>16}: {v:.3f}" if isinstance(v, float) else f"{k:>16}: {v}")
+    out = args.csv.with_name(args.csv.stem + "_resumo.json")
+    out.write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"resumo salvo em {out}")
+    if args.plot:
+        png = args.csv.with_suffix(".png")
+        plot_log(df, png, title=args.csv.stem)
+        print(f"gráfico salvo em {png}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
