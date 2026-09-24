@@ -1,0 +1,123 @@
+// Máquina de Estados Finitos do torrador (RF-06, seção 3.5.3).
+//
+//  IDLE --START--> PREHEAT --CHARGE--> DRYING --BT>=dry_end--> MAILLARD
+//  MAILLARD --(armado BT>=190 °C e >=3 estalos em 10 s) ou BT>=fallback ou fim da curva--> DEVELOPMENT
+//  DEVELOPMENT --DTR alvo | cor alvo | BT máx | DROP--> COOLING --BT<50 °C--> DONE
+//  IDLE --STEP--> STEP_TEST (malha aberta, Fase 1)   IDLE --MANUAL--> MANUAL
+//  qualquer estado --falha--> FAULT --RESET (falha eliminada)--> IDLE
+//
+// A FSM é pura (sem hardware): recebe as entradas de cada ciclo de 1 s e
+// devolve o que a malha de controle deve fazer. Isso permite testá-la no PC.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+
+#include "profile.h"
+#include "safety.h"
+
+namespace roaster {
+
+enum class State : uint8_t {
+  Idle,
+  Preheat,
+  Drying,
+  Maillard,
+  Development,
+  Cooling,
+  Done,
+  StepTest,
+  Manual,
+  Fault,
+};
+
+enum class HeaterMode : uint8_t { Off, Pid, OpenLoop };
+
+enum class RoastEvent : uint8_t {
+  None,
+  Start,
+  Charge,
+  DryEnd,
+  FirstCrack,          // detectado pelo microfone
+  FirstCrackFallback,  // marcado por temperatura (detecção falhou)
+  Drop,
+  CoolEnd,
+  Fault,
+};
+
+enum class DropReason : uint8_t { None, Dtr, Color, MaxTemp, Manual, Abort };
+
+const char* stateName(State s);
+const char* eventName(RoastEvent e);
+const char* dropReasonName(DropReason r);
+
+struct FsmInputs {
+  float t_s = 0.0f;           // relógio monotônico [s]
+  float bt_c = 0.0f;
+  size_t pops_in_window = 0;  // estalos nos últimos fc_window_s
+  bool color_valid = false;
+  float hue_deg = 0.0f;
+  Fault fault = Fault::None;
+
+  // Comandos (pulsos de 1 ciclo)
+  bool cmd_start = false;
+  bool cmd_charge = false;
+  bool cmd_drop = false;
+  bool cmd_abort = false;
+  bool cmd_reset = false;
+  bool cmd_step = false;
+  bool cmd_manual = false;
+  float cmd_pct = 0.0f;  // argumento de STEP/MANUAL
+};
+
+struct FsmOutputs {
+  State state = State::Idle;
+  HeaterMode heater = HeaterMode::Off;
+  float sp_c = 0.0f;
+  float sp_slope_c_per_s = 0.0f;
+  float open_loop_pct = 0.0f;
+  float fan_pct = 0.0f;
+  bool crack_armed = false;
+  bool preheat_ready = false;
+  RoastEvent event = RoastEvent::None;
+  DropReason drop_reason = DropReason::None;
+  float roast_time_s = 0.0f;  // desde CHARGE
+  float fc_time_s = -1.0f;    // instante do FC (tempo de torra), -1 se não houve
+  float dev_time_s = 0.0f;
+  float dtr = 0.0f;
+};
+
+struct FsmConfig {
+  size_t fc_min_pops = 3;          // estalos para homologar o FC
+  float fc_window_s = 10.0f;
+  float cool_end_c = 50.0f;
+  float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
+};
+
+class RoastFsm {
+ public:
+  explicit RoastFsm(const FsmConfig& cfg = FsmConfig()) : cfg_(cfg) {}
+
+  void setProfile(const Profile& p) { profile_ = p; }
+  const Profile& profile() const { return profile_; }
+  const FsmConfig& config() const { return cfg_; }
+
+  FsmOutputs step(const FsmInputs& in);
+  State state() const { return state_; }
+
+ private:
+  void enter(State s, FsmOutputs& out, RoastEvent ev);
+  void dropTo(FsmOutputs& out, DropReason r);
+
+  FsmConfig cfg_;
+  Profile profile_;
+  State state_ = State::Idle;
+  float t_charge_ = 0.0f;
+  float t_fc_ = -1.0f;   // relógio absoluto
+  float bt_fc_ = 0.0f;
+  float open_loop_pct_ = 0.0f;
+  float dev_time_final_ = 0.0f;
+  float roast_time_final_ = 0.0f;
+  DropReason drop_reason_ = DropReason::None;
+};
+
+}  // namespace roaster

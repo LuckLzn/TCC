@@ -1,0 +1,176 @@
+// Simulação em malha fechada (software-in-the-loop): planta FOPDT + PID com
+// feedforward + FSM + estalos sintéticos. Reproduz no PC o mesmo laço que roda
+// na ControlTask do ESP32 e verifica os critérios da Fase 4 (seção 3.5.4).
+#include <unity.h>
+
+#include <cmath>
+#include <cstdio>
+#include <deque>
+
+#include "crack_detector.h"
+#include "default_profiles.h"
+#include "fsm.h"
+#include "pid.h"
+
+using namespace roaster;
+
+void setUp() {}
+void tearDown() {}
+
+// Planta: tau * dT/dt = K * u(t - theta) + T_amb - T  (Euler, passo de 1 s)
+struct FopdtPlant {
+  float k, tau, theta, t_amb, temp;
+  std::deque<float> delay;
+  FopdtPlant(float k_, float tau_, float theta_, float t_amb_)
+      : k(k_), tau(tau_), theta(theta_), t_amb(t_amb_), temp(t_amb_),
+        delay(static_cast<size_t>(theta_), 0.0f) {}
+  float step(float u) {
+    delay.push_back(u);
+    const float u_eff = delay.front();
+    delay.pop_front();
+    temp += (k * u_eff + t_amb - temp) / tau;
+    return temp;
+  }
+};
+
+struct RunResult {
+  bool done = false;
+  bool fc_acoustic = false;
+  float mean_abs_err = 0.0f;
+  float max_abs_err = 0.0f;
+  float iae = 0.0f;
+  float dtr = 0.0f;
+  float fc_time = -1.0f;
+  int events = 0;
+};
+
+static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau, float plant_theta,
+                          bool cracks_audible = true) {
+  // Modelo "identificado" (usado pelo feedforward e pela sintonia).
+  FopdtModel model;
+  model.k = 2.6f;
+  model.tau = 90.0f;
+  model.theta = 8.0f;
+  model.t_amb = 25.0f;
+
+  // Sintonia SIMC (Skogestad) com tau_c = theta: Kc = tau / (K (tau_c + theta)), Ti = min(tau, 4(tau_c+theta))
+  const float tau_c = model.theta;
+  const float kc = model.tau / (model.k * (tau_c + model.theta));
+  const float ti = fminf(model.tau, 4.0f * (tau_c + model.theta));
+  PidConfig pc;
+  pc.gains = {kc, kc / ti, 0.0f};
+  Pid pid(pc);
+
+  FopdtPlant plant(plant_k, plant_tau, plant_theta, 25.0f);
+  RoastFsm fsm;
+  fsm.setProfile(profile);
+  PopWindow pops;
+
+  RunResult r;
+  HeaterMode prev_mode = HeaterMode::Off;
+  float u = 0.0f;
+  int err_n = 0;
+  float next_pop = -1.0f;
+
+  for (int t = 0; t < 3600; ++t) {
+    const float bt = plant.temp;
+    FsmInputs in;
+    in.t_s = static_cast<float>(t);
+    in.bt_c = bt;
+    in.pops_in_window = pops.countSince(static_cast<uint32_t>(t) * 1000u, 10000u);
+    in.cmd_start = (t == 0);
+    // Operador carrega os grãos quando a câmara está pré-aquecida.
+    if (fsm.state() == State::Preheat && bt >= profile.charge_temp_c - 3.0f) in.cmd_charge = true;
+
+    const FsmOutputs o = fsm.step(in);
+    if (o.event != RoastEvent::None) r.events++;
+    if (o.event == RoastEvent::Charge) plant.temp = 80.0f;  // grãos frios derrubam a leitura
+    if (o.event == RoastEvent::FirstCrack) r.fc_acoustic = true;
+
+    if (o.heater == HeaterMode::Pid) {
+      if (prev_mode != HeaterMode::Pid) pid.reset(bt);
+      const float ff = fopdtFeedforward(model, o.sp_c, o.sp_slope_c_per_s);
+      u = pid.update(o.sp_c, bt, ff);
+    } else if (o.heater == HeaterMode::OpenLoop) {
+      u = o.open_loop_pct;
+    } else {
+      u = 0.0f;
+    }
+    prev_mode = o.heater;
+
+    // Critério de rastreamento: fase de torra, após o transitório da carga (60 s).
+    const bool tracking = (o.state == State::Drying || o.state == State::Maillard ||
+                           o.state == State::Development) && o.roast_time_s >= 60.0f;
+    if (tracking) {
+      const float e = fabsf(o.sp_c - bt);
+      r.iae += e;  // eq. (7), Ts = 1 s
+      r.mean_abs_err += e;
+      r.max_abs_err = fmaxf(r.max_abs_err, e);
+      err_n++;
+    }
+
+    // Estalos sintéticos: começam quando a BT passa de 200 °C, um a cada 2 s.
+    if (cracks_audible && o.state == State::Maillard && bt >= 200.0f) {
+      if (next_pop < 0.0f) next_pop = static_cast<float>(t);
+      if (static_cast<float>(t) >= next_pop) {
+        pops.add(static_cast<uint32_t>(t) * 1000u);
+        next_pop += 2.0f;
+      }
+    }
+
+    if (o.state == State::Done) {
+      r.done = true;
+      r.dtr = o.dtr;
+      r.fc_time = o.fc_time_s;
+      break;
+    }
+    plant.step(u);
+  }
+  if (err_n) r.mean_abs_err /= static_cast<float>(err_n);
+  return r;
+}
+
+static void report(const char* name, const RunResult& r) {
+  printf("[%s] done=%d fcAcoustic=%d fc=%.0fs DTR=%.3f IAE=%.0f °C·s mean|e|=%.2f max|e|=%.2f\n",
+         name, r.done, r.fc_acoustic, r.fc_time, r.dtr, r.iae, r.mean_abs_err, r.max_abs_err);
+}
+
+static void checkNominal(const Profile& p) {
+  const RunResult r = runRoast(p, 2.6f, 90.0f, 8.0f);
+  report(p.name, r);
+  TEST_ASSERT_TRUE(r.done);
+  TEST_ASSERT_TRUE(r.fc_acoustic);
+  TEST_ASSERT_EQUAL(6, r.events);  // START, CHARGE, DRY_END, FC, DROP, COOL_END
+  TEST_ASSERT_TRUE(r.mean_abs_err <= 1.5f);  // RNF-01
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, p.dtr_target, r.dtr);
+}
+
+void test_htst_nominal() { checkNominal(profile_htst()); }
+void test_mtmt_nominal() { checkNominal(profile_mtmt()); }
+void test_ltlt_nominal() { checkNominal(profile_ltlt()); }
+
+void test_robust_to_model_mismatch() {
+  // Planta real 15 % mais "fraca", 20 % mais lenta e com mais atraso que o modelo.
+  const RunResult r = runRoast(profile_mtmt(), 2.2f, 110.0f, 10.0f);
+  report("MTMT mismatch", r);
+  TEST_ASSERT_TRUE(r.done);
+  TEST_ASSERT_TRUE(r.mean_abs_err <= 3.0f);
+}
+
+void test_fallback_when_crack_is_not_heard() {
+  const RunResult r = runRoast(profile_mtmt(), 2.6f, 90.0f, 8.0f, false);
+  report("MTMT sem audio", r);
+  TEST_ASSERT_TRUE(r.done);
+  TEST_ASSERT_FALSE(r.fc_acoustic);
+  TEST_ASSERT_TRUE(r.fc_time > 0.0f);
+}
+
+int main(int, char**) {
+  UNITY_BEGIN();
+  RUN_TEST(test_htst_nominal);
+  RUN_TEST(test_mtmt_nominal);
+  RUN_TEST(test_ltlt_nominal);
+  RUN_TEST(test_robust_to_model_mismatch);
+  RUN_TEST(test_fallback_when_crack_is_not_heard);
+  return UNITY_END();
+}

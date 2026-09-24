@@ -1,0 +1,590 @@
+// Firmware do controlador do torrador (ESP32 DevKit v1).
+//
+// Tarefas FreeRTOS (RNF-04):
+//   Core 1  ControlTask (prio 5, 1 Hz): MAX6675 -> RoR -> segurança -> FSM -> PID -> dimmer/soprador
+//   Core 1  CommTask    (prio 2): USB serial (Artisan TC4 ou LOG CSV) e comandos
+//   Core 0  AudioTask   (prio 4): I2S-ADC 16 kHz -> Hann -> FFT -> detector de estalos
+//   Core 0  CamRxTask   (prio 3): recebe HSV/LAB da placa da câmera pela UART2
+//
+// Comunicação entre tarefas: filas (comandos, estalos) e um mutex para o estado
+// compartilhado. Só a CommTask escreve na USB serial.
+#include <Arduino.h>
+#include <esp_task_wdt.h>
+
+#include "audio.h"
+#include "cam_link.h"
+#include "commands.h"
+#include "config.h"
+#include "crack_detector.h"
+#include "default_profiles.h"
+#include "dimmer.h"
+#include "fan.h"
+#include "fsm.h"
+#include "max6675.h"
+#include "pid.h"
+#include "ror.h"
+#include "safety.h"
+#include "settings.h"
+
+using namespace roaster;
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Estado compartilhado
+// ---------------------------------------------------------------------------
+struct Telemetry {
+  uint32_t seq = 0;
+  uint32_t t_ms = 0;
+  State state = State::Idle;
+  float bt = 0, sp = 0, ror = 0, heater = 0, fan = 0;
+  bool tc_ok = false;
+  bool cam_ok = false;
+  CamSample cam;
+  uint8_t pops = 0;
+  bool armed = false;
+  float snr = 0;
+  RoastEvent event = RoastEvent::None;
+  DropReason drop = DropReason::None;
+  float roast_s = 0, dev_s = 0, dtr = 0, fc_s = -1;
+  Fault fault = Fault::None;
+  bool preheat_ready = false;
+};
+
+SemaphoreHandle_t g_mtx;
+Telemetry g_tel;
+Settings g_settings;
+CamSample g_cam;
+uint32_t g_cam_rx_ms = 0;
+uint32_t g_cam_lines = 0, g_cam_bad = 0;
+char g_cam_info[120] = "";  // última linha "#..." enviada pela câmera (resposta a INFO)
+
+QueueHandle_t g_cmd_q;  // Command: CommTask/botão -> ControlTask
+QueueHandle_t g_pop_q;  // uint32_t (millis do estalo): AudioTask -> ControlTask
+
+volatile bool g_audio_active = false;
+volatile bool g_audio_ok = false;
+volatile float g_audio_snr = 0.0f;
+volatile float g_audio_fs = 0.0f;
+volatile bool g_crack_cfg_dirty = true;
+
+struct Lock {
+  Lock() { xSemaphoreTake(g_mtx, portMAX_DELAY); }
+  ~Lock() { xSemaphoreGive(g_mtx); }
+};
+
+Max6675 g_tc(pins::kTcSck, pins::kTcCs, pins::kTcSo);
+
+// ---------------------------------------------------------------------------
+// ControlTask — Core 1, 1 Hz
+// ---------------------------------------------------------------------------
+void controlTask(void*) {
+  esp_task_wdt_add(nullptr);
+
+  RoastFsm fsm;
+  Pid pid;
+  RorEstimator ror(30);
+  SafetyMonitor safety;
+  PopWindow pops;
+
+  Profile profile;
+  {
+    Lock l;
+    if (!profileByName(g_settings.profile, profile)) profile = profile_mtmt();
+  }
+  fsm.setProfile(profile);
+
+  float bt = 0.0f;
+  bool tc_open = false, tc_ok = false;
+  uint32_t last_tc_ok_ms = millis();
+  float fan_override = -1.0f;  // <0: soprador automático (definido pelo perfil/FSM)
+  HeaterMode prev_mode = HeaterMode::Off;
+
+  TickType_t last_wake = xTaskGetTickCount();
+  for (;;) {
+    vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(cfg::kControlPeriodMs));
+    esp_task_wdt_reset();
+    const uint32_t now = millis();
+    const float t = now / 1000.0f;
+
+    // 1) Termopar
+    float temp = 0.0f;
+    tc_ok = g_tc.read(temp, tc_open);
+    if (tc_ok) {
+      bt = temp;
+      last_tc_ok_ms = now;
+      ror.add(t, bt);
+    }
+
+    // 2) Comandos
+    FsmInputs in;
+    in.t_s = t;
+    in.bt_c = bt;
+    Command c;
+    while (xQueueReceive(g_cmd_q, &c, 0) == pdTRUE) {
+      switch (c.type) {
+        case CmdType::Start: {
+          Profile p;
+          if (c.text[0] && profileByName(c.text, p)) {
+            profile = p;
+            fsm.setProfile(profile);
+            Lock l;
+            strncpy(g_settings.profile, profile.name, sizeof(g_settings.profile) - 1);
+          }
+          in.cmd_start = true;
+          ror.reset();
+          break;
+        }
+        case CmdType::Charge: in.cmd_charge = true; break;
+        case CmdType::Drop: in.cmd_drop = true; break;
+        case CmdType::Abort: in.cmd_abort = true; break;
+        case CmdType::Reset:
+          in.cmd_reset = true;
+          fan_override = -1.0f;
+          break;
+        case CmdType::Step:
+          in.cmd_step = true;
+          in.cmd_pct = c.args[0];
+          break;
+        case CmdType::Manual:
+        case CmdType::Ot1:  // Artisan: controle manual da resistência
+          in.cmd_manual = true;
+          in.cmd_pct = c.args[0];
+          break;
+        case CmdType::Fan:
+        case CmdType::Ot2:
+          fan_override = c.nargs ? c.args[0] : -1.0f;
+          break;
+        case CmdType::Gains: {
+          Lock l;
+          if (c.nargs >= 3) g_settings.gains = {c.args[0], c.args[1], c.args[2]};
+          break;
+        }
+        case CmdType::Model: {
+          Lock l;
+          if (c.nargs >= 1) g_settings.model.k = c.args[0];
+          if (c.nargs >= 2) g_settings.model.tau = c.args[1];
+          if (c.nargs >= 3) g_settings.model.theta = c.args[2];
+          if (c.nargs >= 4) g_settings.model.t_amb = c.args[3];
+          break;
+        }
+        case CmdType::Crack: {
+          Lock l;
+          if (c.nargs >= 1) g_settings.crack_threshold = c.args[0];
+          if (c.nargs >= 2) g_settings.crack_band_over_low = c.args[1];
+          g_crack_cfg_dirty = true;
+          break;
+        }
+        case CmdType::ZcOffset: {
+          Lock l;
+          g_settings.zc_offset_us = static_cast<int32_t>(c.args[0]);
+          dimmer::setZeroCrossOffsetUs(g_settings.zc_offset_us);
+          break;
+        }
+        case CmdType::Save: {
+          Settings copy;
+          {
+            Lock l;
+            copy = g_settings;
+          }
+          settings::save(copy);
+          break;
+        }
+        default: break;
+      }
+    }
+    PidGains gains;
+    FopdtModel model;
+    {
+      Lock l;
+      gains = g_settings.gains;
+      model = g_settings.model;
+    }
+    pid.setGains(gains);
+
+    // 3) Estalos detectados pelo microfone
+    uint32_t pop_ms;
+    while (xQueueReceive(g_pop_q, &pop_ms, 0) == pdTRUE) pops.add(pop_ms);
+    in.pops_in_window = pops.countSince(now, static_cast<uint32_t>(fsm.config().fc_window_s * 1000));
+
+    // 4) Cor
+    CamSample cam;
+    uint32_t cam_rx;
+    {
+      Lock l;
+      cam = g_cam;
+      cam_rx = g_cam_rx_ms;
+    }
+    const bool cam_ok =
+        cam_rx != 0 && now - cam_rx < cfg::kCamStaleMs && cam.valid_frac >= cfg::kCamMinValidFrac;
+    in.color_valid = cam_ok;
+    in.hue_deg = cam.h;
+
+    // 5) Segurança com os atuadores atuais, depois FSM
+    SafetyInputs si;
+    si.now_ms = now;
+    si.bt_c = bt;
+    si.tc_open = tc_open;
+    si.last_tc_ok_ms = last_tc_ok_ms;
+    si.heater_pct = dimmer::power();
+    si.last_zc_ms = dimmer::lastZeroCrossMs();
+    si.fan_pct = fan::duty();
+    Fault fault = safety.check(si);
+    if (in.cmd_reset && fault != Fault::None && safety.clear(si)) fault = Fault::None;
+    in.fault = fault;
+
+    const FsmOutputs o = fsm.step(in);
+    if (o.event == RoastEvent::Charge) pops.reset();
+
+    // 6) Lei de controle
+    float u = 0.0f;
+    if (o.heater == HeaterMode::Pid) {
+      if (prev_mode != HeaterMode::Pid) pid.reset(bt);
+      u = pid.update(o.sp_c, bt, fopdtFeedforward(model, o.sp_c, o.sp_slope_c_per_s));
+    } else if (o.heater == HeaterMode::OpenLoop) {
+      u = o.open_loop_pct;
+    }
+    prev_mode = o.heater;
+
+    float fan_pct = o.fan_pct;
+    const bool forced_fan = o.state == State::Cooling || o.state == State::Fault;
+    if (fan_override >= 0.0f && !forced_fan) fan_pct = fan_override;
+
+    // 7) Segurança com os valores que serão aplicados (soprador x resistência)
+    si.heater_pct = u;
+    si.fan_pct = fan_pct;
+    fault = safety.check(si);
+    if (fault != Fault::None) {
+      u = 0.0f;
+      fan_pct = 100.0f;
+    }
+    dimmer::setPower(u);
+    fan::setDuty(fan_pct);
+
+    // 8) Áudio só roda durante a torra (piso de ruído adapta ao soprador)
+    g_audio_active = o.state == State::Drying || o.state == State::Maillard ||
+                     o.state == State::Development;
+    digitalWrite(pins::kLed, fault != Fault::None ? (now / 250) % 2 : (u > 0.5f));
+
+    // 9) Telemetria
+    {
+      Lock l;
+      g_tel.seq++;
+      g_tel.t_ms = now;
+      g_tel.state = o.state;
+      g_tel.bt = bt;
+      g_tel.sp = o.heater == HeaterMode::Pid ? o.sp_c : 0.0f;
+      g_tel.ror = ror.rorPerMin();
+      g_tel.heater = u;
+      g_tel.fan = fan_pct;
+      g_tel.tc_ok = tc_ok;
+      g_tel.cam_ok = cam_ok;
+      g_tel.cam = cam;
+      g_tel.pops = static_cast<uint8_t>(in.pops_in_window);
+      g_tel.armed = o.crack_armed;
+      g_tel.snr = g_audio_snr;
+      g_tel.event = o.event;
+      g_tel.drop = o.drop_reason;
+      g_tel.roast_s = o.roast_time_s;
+      g_tel.dev_s = o.dev_time_s;
+      g_tel.dtr = o.dtr;
+      g_tel.fc_s = o.fc_time_s;
+      g_tel.fault = fault;
+      g_tel.preheat_ready = o.preheat_ready;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// AudioTask — Core 0
+// ---------------------------------------------------------------------------
+void audioTask(void*) {
+  static float block[cfg::kAudioBlock];
+  static CrackDetector detector;
+  g_audio_ok = audio::begin(cfg::kAudioFs);
+  if (!g_audio_ok) vTaskDelete(nullptr);
+
+  bool was_active = false;
+  uint32_t samples = 0, t0 = millis();
+  for (;;) {
+    if (!audio::readBlock(block, cfg::kAudioBlock)) continue;
+    samples += cfg::kAudioBlock;
+    const uint32_t now = millis();
+    if (now - t0 >= 2000) {
+      g_audio_fs = samples * 1000.0f / (now - t0);
+      samples = 0;
+      t0 = now;
+    }
+    if (g_crack_cfg_dirty) {
+      CrackDetectorConfig c;
+      c.fs_hz = cfg::kAudioFs;
+      c.n = cfg::kAudioBlock;
+      {
+        Lock l;
+        c.threshold = g_settings.crack_threshold;
+        c.band_over_low = g_settings.crack_band_over_low;
+      }
+      detector.configure(c);
+      g_crack_cfg_dirty = false;
+    }
+    const bool active = g_audio_active;
+    if (active && !was_active) detector.reset();
+    was_active = active;
+    if (!active) continue;
+    if (detector.process(block)) xQueueSend(g_pop_q, &now, 0);
+    g_audio_snr = detector.snr();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CamRxTask — Core 0
+// ---------------------------------------------------------------------------
+void camRxTask(void*) {
+  Serial2.begin(cfg::kCamBaud, SERIAL_8N1, pins::kCamRx, pins::kCamTx);
+  char line[160];
+  size_t n = 0;
+  for (;;) {
+    while (Serial2.available()) {
+      const char ch = static_cast<char>(Serial2.read());
+      if (ch == '\n') {
+        line[n] = '\0';
+        CamSample s;
+        if (parseCamLine(line, s)) {
+          Lock l;
+          g_cam = s;
+          g_cam_rx_ms = millis();
+          g_cam_lines++;
+        } else if (n > 0 && line[0] == '$') {
+          Lock l;
+          g_cam_bad++;
+        } else if (n > 0 && line[0] == '#') {
+          Lock l;
+          strncpy(g_cam_info, line, sizeof(g_cam_info) - 1);
+        }
+        n = 0;
+      } else if (n < sizeof(line) - 1) {
+        line[n++] = ch;
+      } else {
+        n = 0;  // linha longa demais: descarta
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// CommTask — Core 1 (USB serial)
+// ---------------------------------------------------------------------------
+void printHeader() {
+  Serial.println(
+      "H,t_ms,state,bt,sp,ror,heater,fan,hue,sat,val,L,a,b,cam_ok,pops,armed,snr,event,drop,"
+      "roast_s,dev_s,dtr,fc_s,fault");
+}
+
+void printLogLine(const Telemetry& t) {
+  Serial.printf(
+      "D,%lu,%s,%.2f,%.2f,%.2f,%.1f,%.1f,%.2f,%.4f,%.4f,%.2f,%.2f,%.2f,%d,%u,%d,%.2f,%s,%s,%.1f,"
+      "%.1f,%.4f,%.1f,%s\n",
+      static_cast<unsigned long>(t.t_ms), stateName(t.state), t.bt, t.sp, t.ror, t.heater, t.fan,
+      t.cam.h, t.cam.s, t.cam.v, t.cam.l, t.cam.a, t.cam.b, t.cam_ok ? 1 : 0, t.pops,
+      t.armed ? 1 : 0, t.snr, eventName(t.event), dropReasonName(t.drop), t.roast_s, t.dev_s, t.dtr,
+      t.fc_s, faultName(t.fault));
+}
+
+void printStatus() {
+  Settings s;
+  Telemetry t;
+  uint32_t lines, bad;
+  char info[sizeof(g_cam_info)];
+  {
+    Lock l;
+    s = g_settings;
+    t = g_tel;
+    lines = g_cam_lines;
+    bad = g_cam_bad;
+    memcpy(info, g_cam_info, sizeof(info));
+  }
+  Serial.printf("# estado=%s perfil=%s BT=%.2f SP=%.2f pot=%.1f%% fan=%.1f%% falha=%s pronto=%d\n",
+                stateName(t.state), s.profile, t.bt, t.sp, t.heater, t.fan, faultName(t.fault),
+                t.preheat_ready);
+  Serial.printf("# PID kp=%.4f ki=%.5f kd=%.4f | modelo K=%.3f tau=%.1f theta=%.1f Tamb=%.1f\n",
+                s.gains.kp, s.gains.ki, s.gains.kd, s.model.k, s.model.tau, s.model.theta,
+                s.model.t_amb);
+  Serial.printf("# crack thr=%.2f b/l=%.2f | audio ok=%d fs_medida=%.0f Hz | ZC n=%lu off=%ld us\n",
+                s.crack_threshold, s.crack_band_over_low, g_audio_ok, g_audio_fs,
+                static_cast<unsigned long>(dimmer::zeroCrossCount()),
+                static_cast<long>(s.zc_offset_us));
+  Serial.printf("# camera ok=%d linhas=%lu erros=%lu H=%.1f | modo=%s\n", t.cam_ok,
+                static_cast<unsigned long>(lines), static_cast<unsigned long>(bad), t.cam.h,
+                s.artisan_mode ? "ARTISAN" : "LOG");
+  if (info[0]) Serial.println(info);
+}
+
+void printHelp() {
+  Serial.println(
+      "# Comandos: START;<HTST|MTMT|LTLT>  CHARGE  DROP  ABORT  RESET  STEP;<pct>  MANUAL;<pct>\n"
+      "#           FAN;<pct> (FAN sem valor = automático)  GAINS;kp;ki;kd  MODEL;K;tau;theta;Tamb\n"
+      "#           CRACK;thr;band_over_low  ZCOFF;<us>  SAVE  STATUS  MODE;<LOG|ARTISAN>\n"
+      "#           CAM:<cmd> repassa para a câmera (LOCK, EXP;aec;agc, ROI;x;y;w;h, LED;pct, SAVE, INFO)\n"
+      "# Artisan (TC4): READ CHAN UNITS FILT OT1 OT2");
+}
+
+void handleLine(const char* line) {
+  if (strncasecmp(line, "CAM:", 4) == 0) {
+    Serial2.print(line + 4);
+    Serial2.print('\n');
+    return;
+  }
+  Command c;
+  if (!parseCommand(line, c)) {
+    bool artisan;
+    {
+      Lock l;
+      artisan = g_settings.artisan_mode;
+    }
+    if (!artisan && c.type == CmdType::Unknown) Serial.println("# comando desconhecido (HELP)");
+    return;
+  }
+  switch (c.type) {
+    case CmdType::Read: {
+      Telemetry t;
+      float amb;
+      {
+        Lock l;
+        t = g_tel;
+        amb = g_settings.model.t_amb;
+      }
+      // CHAN;1200 no Artisan: ET = canal 1 (SP), BT = canal 2 (BT).
+      // Canais extras 3 e 4: potência da resistência [%] e matiz [°].
+      const float ch[4] = {t.sp, t.bt, t.heater, t.cam.h};
+      char buf[64];
+      if (formatTc4Read(amb, ch, 4, buf, sizeof(buf))) Serial.print(buf);
+      break;
+    }
+    case CmdType::Chan: Serial.printf("# Active channels set to %s\n", c.text); break;
+    case CmdType::Units: Serial.println("# Units changed to C"); break;
+    case CmdType::Filt: Serial.println("# Filter set"); break;
+    case CmdType::Mode: {
+      const bool artisan = strncmp(c.text, "ART", 3) == 0;
+      {
+        Lock l;
+        g_settings.artisan_mode = artisan;
+      }
+      if (!artisan) printHeader();
+      break;
+    }
+    case CmdType::Status: printStatus(); break;
+    case CmdType::Help: printHelp(); break;
+    default:
+      if (xQueueSend(g_cmd_q, &c, pdMS_TO_TICKS(100)) != pdTRUE) Serial.println("# fila cheia");
+      if (c.type == CmdType::Start) printHeader();
+      break;
+  }
+}
+
+void commTask(void*) {
+  char line[96];
+  size_t n = 0;
+  uint32_t last_seq = 0;
+  for (;;) {
+    while (Serial.available()) {
+      const char ch = static_cast<char>(Serial.read());
+      if (ch == '\n' || ch == '\r') {
+        if (n) {
+          line[n] = '\0';
+          handleLine(line);
+          n = 0;
+        }
+      } else if (n < sizeof(line) - 1) {
+        line[n++] = ch;
+      }
+    }
+
+    Telemetry t;
+    bool artisan;
+    {
+      Lock l;
+      t = g_tel;
+      artisan = g_settings.artisan_mode;
+    }
+    if (t.seq != last_seq) {
+      last_seq = t.seq;
+      if (!artisan) printLogLine(t);
+    }
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Botão BOOT: toque curto avança a torra; pressionado > 2 s aborta.
+// ---------------------------------------------------------------------------
+void pollButton() {
+  static bool was_down = false;
+  static uint32_t down_ms = 0;
+  const bool down = digitalRead(pins::kButton) == LOW;
+  const uint32_t now = millis();
+  if (down && !was_down) down_ms = now;
+  if (!down && was_down && now - down_ms > 30) {
+    Command c;
+    if (now - down_ms > 2000) {
+      c.type = CmdType::Abort;
+    } else {
+      State s;
+      {
+        Lock l;
+        s = g_tel.state;
+      }
+      switch (s) {
+        case State::Idle: c.type = CmdType::Start; break;
+        case State::Preheat: c.type = CmdType::Charge; break;
+        case State::Drying:
+        case State::Maillard:
+        case State::Development: c.type = CmdType::Drop; break;
+        case State::Done:
+        case State::Fault: c.type = CmdType::Reset; break;
+        default: c.type = CmdType::Abort; break;
+      }
+    }
+    xQueueSend(g_cmd_q, &c, 0);
+  }
+  was_down = down;
+}
+
+}  // namespace
+
+void setup() {
+  // Atuadores desligados antes de qualquer outra coisa.
+  pinMode(pins::kTriacGate, OUTPUT);
+  digitalWrite(pins::kTriacGate, LOW);
+  pinMode(pins::kLed, OUTPUT);
+  pinMode(pins::kButton, INPUT_PULLUP);
+
+  Serial.begin(cfg::kSerialBaud);
+  g_mtx = xSemaphoreCreateMutex();
+  g_cmd_q = xQueueCreate(16, sizeof(Command));
+  g_pop_q = xQueueCreate(32, sizeof(uint32_t));
+
+  settings::load(g_settings);
+
+  g_tc.begin();
+  fan::begin(pins::kFanIn1, pins::kFanIn2);
+  dimmer::begin(pins::kZeroCross, pins::kTriacGate, cfg::kMainsHz);
+  dimmer::setZeroCrossOffsetUs(g_settings.zc_offset_us);
+
+  esp_task_wdt_init(cfg::kWatchdogS, true);  // travou a malha de controle -> reinicia (TRIAC desliga)
+
+  xTaskCreatePinnedToCore(controlTask, "control", 6144, nullptr, 5, nullptr, cfg::kCoreControl);
+  xTaskCreatePinnedToCore(commTask, "comm", 4096, nullptr, 2, nullptr, cfg::kCoreControl);
+  xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 4, nullptr, cfg::kCoreDsp);
+  xTaskCreatePinnedToCore(camRxTask, "camrx", 3072, nullptr, 3, nullptr, cfg::kCoreDsp);
+
+  if (!g_settings.artisan_mode) {
+    Serial.println("# Torrador multissensorial - controlador pronto. HELP para comandos.");
+    printHeader();
+  }
+}
+
+void loop() {
+  pollButton();
+  vTaskDelay(pdMS_TO_TICKS(20));
+}

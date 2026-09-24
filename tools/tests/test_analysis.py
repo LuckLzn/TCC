@@ -1,0 +1,108 @@
+import json
+import math
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+import gen_profiles
+from analyze_roast import analyze
+from batch_stats import summarize, to_markdown
+from roast_common import LOG_COLUMNS, describe, iae, load_log, parse_log_line
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def make_log(path: Path, fc_event="FC", offset=2.0, hue_end=25.0):
+    """Log sintético: carga em t=10 s, FC em t=410 s, DROP em t=510 s, erro constante `offset`."""
+    rows = []
+    for i in range(600):
+        t = float(i)
+        state, event = "PREHEAT", ""
+        if i == 10:
+            event = "CHARGE"
+        if i >= 10:
+            state = "DRYING" if i < 200 else ("MAILLARD" if i < 410 else "DEVELOPMENT")
+        if i == 410:
+            event = fc_event
+        if i >= 510:
+            state = "COOLING"
+        if i == 510:
+            event, state = "DROP", "COOLING"
+        sp = 100.0 + 0.2 * i
+        row = {c: 0 for c in LOG_COLUMNS}
+        row.update(t_ms=1000 * i + 5000, state=state, bt=sp - offset, sp=sp, event=event,
+                   drop="DTR" if event == "DROP" else "", fault="NONE", cam_ok=1,
+                   hue=hue_end if i > 400 else 60.0, L=30.0)
+        rows.append(row)
+    pd.DataFrame(rows, columns=LOG_COLUMNS).to_csv(path, index=False)
+    return path
+
+
+def test_parse_log_line():
+    line = "D," + ",".join(["1000", "DRYING"] + ["1.5"] * 15 + ["", ""] + ["1"] * 4 + ["NONE"])
+    row = parse_log_line(line)
+    assert row["state"] == "DRYING" and row["bt"] == 1.5 and row["event"] == ""
+    assert parse_log_line("# comentario") is None
+    assert parse_log_line("D,1,2") is None
+
+
+def test_iae_and_describe():
+    assert iae([10, 10, 10], [9, 11, 10]) == 2.0
+    d = describe([10.0, 12.0, 14.0])
+    assert d["mean"] == 12.0 and d["std"] == 2.0 and d["cv_pct"] == pytest.approx(100 * 2 / 12)
+    assert describe([])["n"] == 0
+
+
+def test_analyze_metrics(tmp_path):
+    df = load_log(make_log(tmp_path / "a.csv"))
+    r = analyze(df, settle_s=60, mass_in=50, mass_out=42.5, fc_manual_s=395)
+    n_track = 510 - 70  # linhas de torra após os 60 s de acomodação (t = 70..509)
+    assert r["iae_c_s"] == pytest.approx(2.0 * n_track)
+    assert r["mean_abs_err_c"] == pytest.approx(2.0)
+    assert r["fc_time_s"] == 400 and r["fc_source"] == "acustico"
+    assert r["drop_time_s"] == 500
+    assert r["dtr"] == pytest.approx(100 / 500)
+    assert r["mass_loss_pct"] == pytest.approx(15.0)
+    assert r["fc_error_s"] == 5
+    assert r["final_hue"] == pytest.approx(25.0)
+
+
+def test_batch_stats_and_detection_rate(tmp_path):
+    make_log(tmp_path / "l1.csv", hue_end=25.0)
+    make_log(tmp_path / "l2.csv", hue_end=27.0)
+    make_log(tmp_path / "l3.csv", fc_event="FC_FALLBACK", hue_end=26.0)
+    ann = pd.DataFrame({
+        "arquivo": ["l1.csv", "l2.csv", "l3.csv"], "perfil": ["MTMT"] * 3,
+        "massa_verde_g": [50, 50, 50], "massa_torrada_g": [42.5, 42.0, float("nan")],
+        "fc_manual_s": [405, 440, 400],
+    })
+    roasts, stats = summarize(ann, tmp_path, tol_s=15)
+    assert roasts["fc_detect_ok"].tolist() == [True, False, False]  # 2º fora da tolerância, 3º fallback
+    hue = stats[stats["metrica"].str.startswith("Matiz")].iloc[0]
+    assert hue["mean"] == pytest.approx(26.0) and hue["std"] == pytest.approx(1.0)
+    loss = stats[stats["metrica"].str.startswith("Perda")].iloc[0]
+    assert loss["n"] == 2  # massa ausente não entra na estatística
+    rate = stats[stats["metrica"].str.startswith("Acerto")].iloc[0]
+    assert rate["mean"] == pytest.approx(100 / 3)
+    assert "| MTMT |" in to_markdown(stats)
+
+
+def test_profiles_are_valid_and_header_is_current():
+    for f in (ROOT / "profiles").glob("*.json"):
+        gen_profiles.validate(json.loads(f.read_text(encoding="utf-8")), f.name)
+    profiles = [gen_profiles.load_profile(f) for f in sorted((ROOT / "profiles").glob("*.json"))]
+    profiles.sort(key=lambda p: gen_profiles.ORDER.index(p["name"]))
+    assert gen_profiles.render(profiles) == gen_profiles.OUT.read_text(encoding="utf-8"), \
+        "rode python tools/gen_profiles.py"
+
+
+def test_profile_validation_rejects_bad_input():
+    bad = json.loads((ROOT / "profiles" / "mtmt.json").read_text(encoding="utf-8"))
+    bad["points"] = [[0, 100], [0, 120]]
+    with pytest.raises(ValueError):
+        gen_profiles.validate(bad)
+    bad = json.loads((ROOT / "profiles" / "mtmt.json").read_text(encoding="utf-8"))
+    bad["points"][-1][1] = 260
+    with pytest.raises(ValueError):
+        gen_profiles.validate(bad)

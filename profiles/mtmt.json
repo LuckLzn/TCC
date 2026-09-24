@@ -1,0 +1,15 @@
+{
+  "name": "MTMT",
+  "description": "Média temperatura, médio tempo (perfil de equilíbrio para cafés especiais). Valores iniciais: conferir com Debona (2021).",
+  "charge_temp_c": 155,
+  "fan_roast_pct": 85,
+  "fan_cool_pct": 100,
+  "dry_end_temp_c": 160,
+  "fc_arm_temp_c": 190,
+  "fc_fallback_temp_c": 212,
+  "dev_ror_c_per_min": 6,
+  "dtr_target": 0.20,
+  "drop_hue_deg": 0,
+  "drop_max_bt_c": 222,
+  "points": [[0, 95], [120, 135], [300, 162], [480, 192], [540, 201], [600, 208]]
+}
