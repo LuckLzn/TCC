@@ -28,8 +28,7 @@ Todos os comandos abaixo partem da raiz do repositório.
 **Ensaio ao degrau em malha aberta** (seção 3.5.1), com 50 g de café verde e soprador fixo:
 
 ```bash
-python tools/serial_logger.py --port /dev/ttyUSB0 --step 60 --duration 1200 --label degrau60 \
-       --cmd "FAN;85"
+python tools/serial_logger.py --port COMx --step 60 --duration 1200 --label degrau60 --cmd "FAN;85"
 ```
 
 - Parta do equilíbrio térmico ambiente, com a câmara fria.
@@ -64,7 +63,7 @@ Repita o ensaio 2 ou 3 vezes e use a média dos parâmetros. Registre K, τ e θ
 Sem café (ou com café descartável), rode `START;MTMT` e depois `CHARGE`, e observe o rastreamento:
 
 ```bash
-python tools/serial_logger.py --port /dev/ttyUSB0 --start MTMT --label pid_teste
+python tools/serial_logger.py --port COMx --start MTMT --label pid_teste
 python tools/analyze_roast.py data/pid_teste_<data>.csv --plot
 ```
 
@@ -109,7 +108,7 @@ por perfil (HTST, MTMT, LTLT), câmara resfriada até a mesma temperatura inicia
 Para cada lote:
 
 ```bash
-python tools/serial_logger.py --port /dev/ttyUSB0 --start MTMT --label mtmt_l1
+python tools/serial_logger.py --port COMx --start MTMT --label mtmt_l1
 # PREHEAT pronto -> coloque os grãos e digite CHARGE (ou aperte o botão BOOT)
 # o operador anota em papel o instante (s desde a carga) em que ouve o 1º crack
 # ao final (DONE), pese os grãos torrados
