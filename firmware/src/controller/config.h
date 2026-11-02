@@ -17,9 +17,8 @@ constexpr uint8_t kTriacGate = 26;  // entrada PSM/Gate do módulo
 // ADC1_CH0 = GPIO36 (VP). Só ADC1 funciona junto com o Wi-Fi.
 constexpr uint8_t kMic = 36;
 
-// Ponte H do motor do soprador (IN1 recebe PWM, IN2 fica em nível baixo)
-constexpr uint8_t kFanIn1 = 32;
-constexpr uint8_t kFanIn2 = 33;
+// Comando PWM do motor da ventoinha (via driver TIL111 + IRLZ44N)
+constexpr uint8_t kFanCmd = 32;
 
 // UART2 <- placa da câmera (ESP32-S + OV3660). Só RX é necessário.
 constexpr uint8_t kCamRx = 16;
@@ -42,13 +41,13 @@ constexpr float kMainsHz = 60.0f;
 constexpr uint32_t kDimmerTickUs = 50;   // resolução do disparo do TRIAC
 constexpr uint32_t kGatePulseUs = 100;   // largura do pulso de gate
 
-// Soprador (PWM da ponte H). Para L298N use frequência menor (ex.: 1000 Hz).
-constexpr uint32_t kFanPwmHz = 20000;
+// Soprador (PWM do driver TIL111 + IRLZ44N)
+constexpr uint32_t kFanPwmHz = 500;
 constexpr uint8_t kFanPwmBits = 10;
 constexpr uint8_t kFanLedcChannel = 0;
 
 // Áudio (RF-04): Nyquist exige fs >= 2 * 5 kHz; 16 kHz dá folga para o filtro anti-aliasing.
-constexpr uint32_t kAudioFs = 16000;
+constexpr uint32_t kAudioFs = 87500;
 constexpr uint32_t kAudioBlock = 512;  // 32 ms por bloco
 
 // Câmera: amostra considerada velha após este tempo

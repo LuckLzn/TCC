@@ -567,7 +567,7 @@ void setup() {
   settings::load(g_settings);
 
   g_tc.begin();
-  fan::begin(pins::kFanIn1, pins::kFanIn2);
+  fan::begin(pins::kFanCmd);
   dimmer::begin(pins::kZeroCross, pins::kTriacGate, cfg::kMainsHz);
   dimmer::setZeroCrossOffsetUs(g_settings.zc_offset_us);
 

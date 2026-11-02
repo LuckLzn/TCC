@@ -1,5 +1,4 @@
 #include "fan.h"
-
 #include "config.h"
 
 namespace fan {
@@ -8,11 +7,10 @@ namespace {
 float g_duty = 0.0f;
 }
 
-void begin(uint8_t in1, uint8_t in2) {
-  pinMode(in2, OUTPUT);
-  digitalWrite(in2, LOW);
+void begin(uint8_t pin_pwm) {
+  // Configura apenas o canal e o pino único para o Optoacoplador
   ledcSetup(cfg::kFanLedcChannel, cfg::kFanPwmHz, cfg::kFanPwmBits);
-  ledcAttachPin(in1, cfg::kFanLedcChannel);
+  ledcAttachPin(pin_pwm, cfg::kFanLedcChannel);
   setDuty(0.0f);
 }
 
