@@ -74,7 +74,7 @@ void begin(uint8_t zc_pin, uint8_t gate_pin, float mains_hz) {
 void setPower(float pct) {
   if (pct < 0.0f) pct = 0.0f;
   
-  // O truque de ouro: o limite operacional seguro do timer é 99%
+  // Limite operacional seguro do timer é 99%
   // Isso evita o cálculo de delay = 0 e o "ponto cego" da interrupção.
   if (pct > 99.0f) pct = 99.0f; 
   
