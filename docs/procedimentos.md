@@ -7,7 +7,7 @@ Todos os comandos abaixo partem da raiz do repositório.
 
 ## 0. Gravação e verificação inicial
 
-1. `cd firmware && pio test -e native`: todos os testes do PC devem passar.
+1. `cd firmware; pio test -e native`: todos os testes do PC devem passar.
 2. Controlador: `pio run -e controller -t upload`, depois `pio device monitor`.
    Deve aparecer `# ... controlador pronto` seguido de linhas `D,...` a cada segundo.
 3. Câmera: desconecte os fios da UART do DevKit, ponha GPIO0 em GND e rode `pio run -e camera -t upload`.
@@ -135,7 +135,7 @@ tempo até o FC, tempo total, DTR e IAE) e a taxa de acerto da detecção do FC,
 Para experimentar o fluxo antes de ter dados reais:
 
 ```bash
-for s in 1 2 3; do python tools/simulate.py --profile mtmt --seed $s; done
+1..3 | ForEach-Object { python tools\simulate.py --profile mtmt --seed $_ }
 ```
 
 ## Solução de problemas

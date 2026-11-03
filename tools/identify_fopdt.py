@@ -27,13 +27,31 @@ from scipy.optimize import least_squares
 from roast_common import Fopdt, fopdt_step, load_log
 
 
-def find_step(u: np.ndarray, min_jump: float = 5.0) -> int:
-    """Índice da primeira amostra em que a potência salta pelo menos min_jump %."""
-    du = np.diff(u)
-    idx = np.nonzero(np.abs(du) >= min_jump)[0]
-    if len(idx) == 0:
-        raise ValueError("nenhum degrau de potência encontrado no arquivo")
-    return int(idx[0] + 1)
+def find_step(u: np.ndarray, min_jump: float = 5.0) -> tuple[int, float]:
+    """
+    Retorna o índice (idx) do degrau e a amplitude da variação (du).
+    Lida com:
+    - Degrau que acontece no meio do teste.
+    - Teste que já começa com potência constante desde o início (idx = 0).
+    """
+    du_diff = np.diff(u)
+    idx_list = np.nonzero(np.abs(du_diff) >= min_jump)[0]
+    
+    if len(idx_list) == 0:
+        # Cenário: O arquivo inteiro tem potência constante (ex: começou em 30 e foi até o fim)
+        val_inicial = u[0]
+        if val_inicial > 0.0:
+            print(f"Aviso: Potência constante de {val_inicial}% detectada desde o início. Considerando t=0.")
+            return 0, float(val_inicial)
+        else:
+            raise ValueError("Nenhum degrau de potência encontrado (potência zero o tempo todo).")
+            
+    # Cenário normal: O degrau aconteceu no meio do arquivo no índice idx_list[0] + 1
+    idx = int(idx_list[0] + 1)
+    
+    # Calcula a amplitude real do salto (média depois - média antes)
+    du = float(np.mean(u[idx:]) - np.mean(u[:idx]))
+    return idx, du
 
 
 def fit_least_squares(t: np.ndarray, y: np.ndarray, du: float, y0: float) -> tuple[Fopdt, float]:
@@ -65,13 +83,10 @@ def identify(df, pre_s: float = 10.0):
     u = df["heater"].to_numpy(dtype=float)
     y = df["bt"].to_numpy(dtype=float)
     t_all = df["t"].to_numpy(dtype=float)
-    i0 = find_step(u)
+    i0, du = find_step(u)
     t_step = t_all[i0]
     pre = (t_all >= t_step - pre_s) & (t_all < t_step)
     y0 = float(np.mean(y[pre])) if pre.any() else float(y[i0])
-    u0 = float(np.mean(u[:i0]))
-    u1 = float(np.median(u[i0:]))
-    du = u1 - u0
     t = t_all[i0:] - t_step
     yy = y[i0:]
     lsq, rmse = fit_least_squares(t, yy, du, y0)
@@ -80,7 +95,7 @@ def identify(df, pre_s: float = 10.0):
     tail = t > t[-1] - 60
     slope = float(np.polyfit(t[tail], yy[tail], 1)[0] * 60) if tail.sum() > 5 else float("nan")
     return {
-        "t_step": float(t_step), "u0": u0, "u1": u1, "du": du, "y0": y0,
+        "t_step": float(t_step), "du": du, "y0": y0,
         "least_squares": lsq, "rmse": rmse, "two_point": two,
         "final_slope_c_per_min": slope, "t": t, "y": yy,
     }
@@ -96,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     res = identify(load_log(args.csv))
     m: Fopdt = res["least_squares"]
     tp: Fopdt = res["two_point"]
-    print(f"degrau: {res['u0']:.1f}% -> {res['u1']:.1f}% em t = {res['t_step']:.0f} s, T0 = {res['y0']:.1f} °C")
+    print(f"degrau: {res['du']:.1f}% em t = {res['t_step']:.0f} s, T0 = {res['y0']:.1f} °C")
     print(f"mínimos quadrados: K = {m.k:.4f} °C/%  tau = {m.tau:.1f} s  theta = {m.theta:.1f} s  (RMSE {res['rmse']:.2f} °C)")
     print(f"dois pontos      : K = {tp.k:.4f} °C/%  tau = {tp.tau:.1f} s  theta = {tp.theta:.1f} s")
     if abs(res["final_slope_c_per_min"]) > 1.0:
@@ -109,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     out = args.json or args.csv.with_name(args.csv.stem + "_fopdt.json")
     out.write_text(json.dumps({
         "least_squares": m.to_dict(), "rmse_c": res["rmse"], "two_point": tp.to_dict(),
-        "step": {"t_s": res["t_step"], "u0": res["u0"], "u1": res["u1"]},
+        "step": {"t_s": res["t_step"], "du": res["du"]},
     }, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"parâmetros salvos em {out}")
 

@@ -73,9 +73,14 @@ void begin(uint8_t zc_pin, uint8_t gate_pin, float mains_hz) {
 
 void setPower(float pct) {
   if (pct < 0.0f) pct = 0.0f;
-  if (pct > 100.0f) pct = 100.0f;
+  
+  // O truque de ouro: o limite operacional seguro do timer é 99%
+  // Isso evita o cálculo de delay = 0 e o "ponto cego" da interrupção.
+  if (pct > 99.0f) pct = 99.0f; 
+  
   g_power = pct;
   const uint32_t delay_us = roaster::firingDelayUs(pct, g_timing);
+  
   g_fire_tick = delay_us ? (delay_us + cfg::kDimmerTickUs - 1) / cfg::kDimmerTickUs : 0;
 }
 
