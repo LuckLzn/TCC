@@ -5,24 +5,34 @@
 // HSV e CIELAB e envia ao controlador pela UART0 (GPIO1 TX / GPIO3 RX):
 //   $CAM,<ms>,<H>,<S>,<V>,<L>,<a>,<b>,<frac_valida>*HH
 //
-// Balanço de branco, exposição e ganho automáticos são DESLIGADOS após o ajuste
-// inicial: se a câmera se reajustar sozinha durante a torra, a cor medida "anda"
-// junto com o escurecimento do grão e a métrica perde o sentido.
+// Todos os parâmetros do sensor ficam numa tabela (g_params): a mesma tabela
+// alimenta os comandos da UART, a interface web, a gravação na NVS e o status.
+// Para ajustar um parâmetro novo basta acrescentar uma linha nela.
+//
+// Balanço de branco, exposição e ganho automáticos devem ficar DESLIGADOS durante
+// a torra: se a câmera se reajustar sozinha, a cor medida "anda" junto com o
+// escurecimento do grão e a métrica perde o sentido. Ajuste ao vivo pela
+// interface web, deixe aec=0, agc=0, awb=0 e salve.
 //
 // Comandos aceitos pela mesma UART (terminados em '\n'), que o controlador
 // repassa quando recebe "CAM:<comando>" na USB:
-//   LOCK            ajuste automático por 3 s e congela exposição/ganho/branco
+//   LOCK            automático por 3 s, depois trava exposição/ganho/branco
 //   EXP;<aec>;<agc> exposição (0..1200) e ganho (0..30) manuais fixos
 //   ROI;x;y;w;h     região de interesse em frações do quadro (0..1)
 //   LED;<pct>       brilho do LED de iluminação
-//   SAVE            grava ROI/EXP/LED na NVS
+//   SET;<chave>;<n> qualquer parâmetro da tabela (ex.: SET;WB_MODE;3)
+//   SAVE            grava ROI e todos os parâmetros na NVS
 //   INFO            imprime a configuração (linha começando com '#')
 //
 // Compile com -DCAM_WIFI_DEBUG=1 para criar a rede "torrador-cam" (senha
-// "torrador123") com http://192.168.4.1/ mostrando o quadro com a ROI desenhada.
+// "torrador123"). Abra http://192.168.4.1/ : vídeo ao vivo, ROI arrastável,
+// histograma, valores medidos e controles de todos os parâmetros.
+// A NVS agora usa o namespace "camtune": valores salvos pela versão anterior
+// ("cam") são ignorados, salve de novo uma vez.
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_camera.h>
+#include <freertos/semphr.h>
 
 #include "cam_link.h"
 #include "camera_pins.h"
@@ -33,9 +43,11 @@
 #endif
 
 #if CAM_WIFI_DEBUG
-#include <WebServer.h>
 #include <WiFi.h>
+#include <esp_http_server.h>
 #include <img_converters.h>
+
+#include "cam_tuner_ui.h"
 #endif
 
 using namespace roaster;
@@ -45,54 +57,128 @@ namespace {
 constexpr uint32_t kPeriodMs = 500;
 constexpr uint8_t kLedChannel = 7;  // LEDC 0 é usado pelo XCLK da câmera
 
-struct CamConfig {
-  float roi_x = 0.30f, roi_y = 0.30f, roi_w = 0.40f, roi_h = 0.40f;
-  bool manual_exposure = false;
-  int aec = 300;
-  int agc = 0;
-  int led_pct = 30;
+struct Roi {
+  float x, y, w, h;
 };
+Roi g_roi = {0.30f, 0.30f, 0.40f, 0.40f};
 
-CamConfig g_cfg;
 sensor_t* g_sensor = nullptr;
 uint16_t g_pid = 0;
 
-#if CAM_WIFI_DEBUG
-WebServer g_server(80);
-#endif
+// O quadro da câmera só pode ser usado por uma tarefa por vez: a medição (loop)
+// e o vídeo/foto da web (tarefas do servidor HTTP) se revezam por este mutex.
+SemaphoreHandle_t g_cam_mutex = nullptr;
 
-void setLed(int pct) {
-  pct = constrain(pct, 0, 100);
-  g_cfg.led_pct = pct;
+struct CamLock {
+  bool ok;
+  explicit CamLock(uint32_t ms = 500)
+      : ok(xSemaphoreTake(g_cam_mutex, pdMS_TO_TICKS(ms)) == pdTRUE) {}
+  ~CamLock() {
+    if (ok) xSemaphoreGive(g_cam_mutex);
+  }
+};
+
+// ---------------------------------------------------------------- parâmetros
+
+// Chama o setter do sensor se ele existir neste modelo (senão devolve -1).
+#define SENS(fn) \
+  [](int v) -> int { return (g_sensor && g_sensor->fn) ? g_sensor->fn(g_sensor, v) : -1; }
+
+int applyGainCeiling(int v) {
+  if (!g_sensor || !g_sensor->set_gainceiling) return -1;
+  return g_sensor->set_gainceiling(g_sensor, static_cast<gainceiling_t>(v));
+}
+
+int applyLed(int pct) {
   ledcWrite(kLedChannel, static_cast<uint32_t>(pct * 255 / 100));
+  return 0;
+}
+
+struct Param {
+  const char* key;  // nome na UART, na web e na NVS (até 15 caracteres)
+  int lo, hi, def;
+  int (*apply)(int);
+  int val;
+};
+
+// A ordem importa na inicialização: automáticos primeiro, valores manuais depois.
+Param g_params[] = {
+    {"awb", 0, 1, 1, SENS(set_whitebal)},
+    {"awb_gain", 0, 1, 1, SENS(set_awb_gain)},
+    {"wb_mode", 0, 4, 0, SENS(set_wb_mode)},  // 0 auto, 1 sol, 2 nublado, 3 escritório, 4 lâmpada
+    {"aec", 0, 1, 1, SENS(set_exposure_ctrl)},
+    {"aec2", 0, 1, 0, SENS(set_aec2)},
+    {"ae_level", -2, 2, 0, SENS(set_ae_level)},
+    {"agc", 0, 1, 1, SENS(set_gain_ctrl)},
+    {"gainceiling", 0, 6, 0, applyGainCeiling},
+    {"aec_value", 0, 1200, 300, SENS(set_aec_value)},
+    {"agc_gain", 0, 30, 0, SENS(set_agc_gain)},
+    {"brightness", -2, 2, 0, SENS(set_brightness)},
+    {"contrast", -2, 2, 0, SENS(set_contrast)},
+    {"saturation", -2, 2, 0, SENS(set_saturation)},
+    {"lenc", 0, 1, 1, SENS(set_lenc)},
+    {"bpc", 0, 1, 0, SENS(set_bpc)},
+    {"wpc", 0, 1, 1, SENS(set_wpc)},
+    {"raw_gma", 0, 1, 1, SENS(set_raw_gma)},
+    {"led", 0, 100, 30, applyLed},
+};
+
+Param* findParam(const char* key) {
+  for (auto& q : g_params)
+    if (!strcasecmp(q.key, key)) return &q;
+  return nullptr;
+}
+
+bool setParam(const char* key, int v) {
+  Param* q = findParam(key);
+  if (!q) return false;
+  q->val = constrain(v, q->lo, q->hi);
+  q->apply(q->val);
+  return true;
+}
+
+int paramVal(const char* key) {
+  const Param* q = findParam(key);
+  return q ? q->val : 0;
+}
+
+void applyAll() {
+  for (auto& q : g_params) q.apply(q.val);
+}
+
+bool setRoi(float x, float y, float w, float h) {
+  if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 1.001f || y + h > 1.001f) return false;
+  g_roi = {x, y, w, h};
+  return true;
 }
 
 void loadConfig() {
+  for (auto& q : g_params) q.val = q.def;
   Preferences p;
-  if (!p.begin("cam", true)) return;
-  g_cfg.roi_x = p.getFloat("rx", g_cfg.roi_x);
-  g_cfg.roi_y = p.getFloat("ry", g_cfg.roi_y);
-  g_cfg.roi_w = p.getFloat("rw", g_cfg.roi_w);
-  g_cfg.roi_h = p.getFloat("rh", g_cfg.roi_h);
-  g_cfg.manual_exposure = p.getBool("man", g_cfg.manual_exposure);
-  g_cfg.aec = p.getInt("aec", g_cfg.aec);
-  g_cfg.agc = p.getInt("agc", g_cfg.agc);
-  g_cfg.led_pct = p.getInt("led", g_cfg.led_pct);
+  if (!p.begin("camtune", true)) return;
+  for (auto& q : g_params) q.val = constrain(p.getInt(q.key, q.def), q.lo, q.hi);
+  g_roi.x = p.getFloat("rx", g_roi.x);
+  g_roi.y = p.getFloat("ry", g_roi.y);
+  g_roi.w = p.getFloat("rw", g_roi.w);
+  g_roi.h = p.getFloat("rh", g_roi.h);
   p.end();
 }
 
 void saveConfig() {
   Preferences p;
-  if (!p.begin("cam", false)) return;
-  p.putFloat("rx", g_cfg.roi_x);
-  p.putFloat("ry", g_cfg.roi_y);
-  p.putFloat("rw", g_cfg.roi_w);
-  p.putFloat("rh", g_cfg.roi_h);
-  p.putBool("man", g_cfg.manual_exposure);
-  p.putInt("aec", g_cfg.aec);
-  p.putInt("agc", g_cfg.agc);
-  p.putInt("led", g_cfg.led_pct);
+  if (!p.begin("camtune", false)) return;
+  for (const auto& q : g_params) p.putInt(q.key, q.val);
+  p.putFloat("rx", g_roi.x);
+  p.putFloat("ry", g_roi.y);
+  p.putFloat("rw", g_roi.w);
+  p.putFloat("rh", g_roi.h);
   p.end();
+}
+
+// ------------------------------------------------------------------- câmera
+
+const char* sensorName() {
+  return g_pid == OV3660_PID ? "OV3660" : (g_pid == OV2640_PID ? "OV2640" : "?");
 }
 
 bool initCamera() {
@@ -119,7 +205,7 @@ bool initCamera() {
   c.pixel_format = PIXFORMAT_RGB565;
   c.frame_size = FRAMESIZE_QVGA;  // 320 x 240
   c.jpeg_quality = 12;
-  c.fb_count = 1;
+  c.fb_count = psramFound() ? 2 : 1;  // 2 quadros deixam o vídeo da web mais fluido
   c.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
   c.grab_mode = CAMERA_GRAB_LATEST;  // sempre o quadro mais recente
   c.sccb_i2c_port = 0;
@@ -128,27 +214,15 @@ bool initCamera() {
   g_sensor = esp_camera_sensor_get();
   if (!g_sensor) return false;
   g_pid = g_sensor->id.PID;
-  if (g_pid == OV3660_PID) {
-    // O OV3660 do AI-Thinker costuma sair de cabeça para baixo e com cores "lavadas".
-    g_sensor->set_vflip(g_sensor, 1);
-    g_sensor->set_brightness(g_sensor, 0);
-    g_sensor->set_saturation(g_sensor, 0);
-  }
+  // O OV3660 do AI-Thinker costuma sair de cabeça para baixo.
+  if (g_pid == OV3660_PID) g_sensor->set_vflip(g_sensor, 1);
   return true;
 }
 
-void applyManualExposure() {
-  g_sensor->set_whitebal(g_sensor, 0);
-  g_sensor->set_awb_gain(g_sensor, 0);
-  g_sensor->set_exposure_ctrl(g_sensor, 0);
-  g_sensor->set_aec2(g_sensor, 0);
-  g_sensor->set_aec_value(g_sensor, g_cfg.aec);
-  g_sensor->set_gain_ctrl(g_sensor, 0);
-  g_sensor->set_agc_gain(g_sensor, g_cfg.agc);
-}
-
 // Deixa os automáticos convergirem por 3 s e então os desliga: o sensor mantém
-// os últimos valores de exposição, ganho e balanço de branco.
+// os últimos valores de exposição, ganho e balanço de branco. A tabela passa a
+// refletir o sensor travado (awb=aec=agc=0). O sensor não informa quais valores
+// o automático escolheu; para repetir a exposição depois, use o ajuste manual.
 void autoThenLock() {
   g_sensor->set_whitebal(g_sensor, 1);
   g_sensor->set_awb_gain(g_sensor, 1);
@@ -156,98 +230,146 @@ void autoThenLock() {
   g_sensor->set_gain_ctrl(g_sensor, 1);
   const uint32_t t0 = millis();
   while (millis() - t0 < 3000) {
-    camera_fb_t* fb = esp_camera_fb_get();
-    if (fb) esp_camera_fb_return(fb);
+    {
+      CamLock lock;
+      if (lock.ok) {
+        camera_fb_t* fb = esp_camera_fb_get();
+        if (fb) esp_camera_fb_return(fb);
+      }
+    }
     delay(50);
   }
-  g_sensor->set_whitebal(g_sensor, 0);
-  g_sensor->set_exposure_ctrl(g_sensor, 0);
-  g_sensor->set_gain_ctrl(g_sensor, 0);
+  setParam("awb", 0);
+  setParam("aec", 0);
+  setParam("agc", 0);
 }
 
+// ------------------------------------------------------------------- medição
+
 void roiPixels(const camera_fb_t* fb, size_t& x0, size_t& y0, size_t& x1, size_t& y1) {
-  x0 = static_cast<size_t>(g_cfg.roi_x * fb->width);
-  y0 = static_cast<size_t>(g_cfg.roi_y * fb->height);
-  x1 = static_cast<size_t>((g_cfg.roi_x + g_cfg.roi_w) * fb->width);
-  y1 = static_cast<size_t>((g_cfg.roi_y + g_cfg.roi_h) * fb->height);
+  x0 = static_cast<size_t>(g_roi.x * fb->width);
+  y0 = static_cast<size_t>(g_roi.y * fb->height);
+  x1 = static_cast<size_t>((g_roi.x + g_roi.w) * fb->width);
+  y1 = static_cast<size_t>((g_roi.y + g_roi.h) * fb->height);
   if (x1 > fb->width) x1 = fb->width;
   if (y1 > fb->height) y1 = fb->height;
   if (x0 >= x1) x0 = x1 ? x1 - 1 : 0;
   if (y0 >= y1) y0 = y1 ? y1 - 1 : 0;
 }
 
+// Diagnóstico da última medição (mostrado na interface web).
+struct RoiStats {
+  uint16_t hist[32];  // histograma de luminância da ROI em 32 faixas
+  float hi_pct;       // % de pixels estourados (maior canal >= 250)
+  float lo_pct;       // % de pixels pretos (maior canal <= 5)
+  uint8_t r, g, b;    // cor média válida, para o quadrado de amostra
+};
+RoiStats g_stats = {};
+CamSample g_last;
+
 bool measure(CamSample& out) {
-  camera_fb_t* fb = esp_camera_fb_get();
-  if (!fb) return false;
-  if (fb->format != PIXFORMAT_RGB565) {
-    esp_camera_fb_return(fb);
-    return false;
-  }
-  size_t x0, y0, x1, y1;
-  roiPixels(fb, x0, y0, x1, y1);
+  RoiStats st = {};
   RoiAccumulator acc;
-  for (size_t y = y0; y < y1; y += 2) {
-    const uint8_t* row = fb->buf + y * fb->width * 2;
-    for (size_t x = x0; x < x1; x += 2) {
-      uint8_t r, g, b;
-      rgb565ToRgb888(row[2 * x], row[2 * x + 1], r, g, b);
-      acc.add(r, g, b);
+  {
+    CamLock lock;
+    if (!lock.ok) return false;
+    camera_fb_t* fb = esp_camera_fb_get();
+    if (!fb) return false;
+    if (fb->format != PIXFORMAT_RGB565) {
+      esp_camera_fb_return(fb);
+      return false;
+    }
+    size_t x0, y0, x1, y1;
+    roiPixels(fb, x0, y0, x1, y1);
+    uint32_t n = 0, hi = 0, lo = 0;
+    for (size_t y = y0; y < y1; y += 2) {
+      const uint8_t* row = fb->buf + y * fb->width * 2;
+      for (size_t x = x0; x < x1; x += 2) {
+        uint8_t r, g, b;
+        rgb565ToRgb888(row[2 * x], row[2 * x + 1], r, g, b);
+        acc.add(r, g, b);
+        st.hist[(77 * r + 150 * g + 29 * b) >> 11]++;  // luminância 0..255 -> faixa 0..31
+        uint8_t mx = r > g ? r : g;
+        if (b > mx) mx = b;
+        if (mx >= 250)
+          ++hi;
+        else if (mx <= 5)
+          ++lo;
+        ++n;
+      }
+    }
+    esp_camera_fb_return(fb);
+    if (n) {
+      st.hi_pct = 100.0f * hi / n;
+      st.lo_pct = 100.0f * lo / n;
     }
   }
-  esp_camera_fb_return(fb);
 
   float r, g, b;
   out = CamSample();
   out.cam_ms = millis();
   out.valid_frac = acc.validFraction();
-  if (!acc.mean(r, g, b)) return true;  // quadro todo estourado/escuro: valid_frac = 0
-  const Hsv hsv = rgbToHsv(r, g, b);
-  const Lab lab = rgbToLab(r, g, b);
-  out.h = hsv.h;
-  out.s = hsv.s;
-  out.v = hsv.v;
-  out.l = lab.l;
-  out.a = lab.a;
-  out.b = lab.b;
+  if (acc.mean(r, g, b)) {  // se falhar (quadro todo estourado/escuro): valid_frac = 0
+    const Hsv hsv = rgbToHsv(r, g, b);
+    const Lab lab = rgbToLab(r, g, b);
+    out.h = hsv.h;
+    out.s = hsv.s;
+    out.v = hsv.v;
+    out.l = lab.l;
+    out.a = lab.a;
+    out.b = lab.b;
+    // Supõe média em 0..255 (mesma escala de rgb565ToRgb888).
+    st.r = static_cast<uint8_t>(constrain(r, 0.0f, 255.0f));
+    st.g = static_cast<uint8_t>(constrain(g, 0.0f, 255.0f));
+    st.b = static_cast<uint8_t>(constrain(b, 0.0f, 255.0f));
+  }
+  g_stats = st;
+  g_last = out;
   return true;
 }
 
+// -------------------------------------------------------------------- UART
+
 void printInfo() {
-  Serial.printf("# cam sensor=%s roi=%.2f,%.2f,%.2f,%.2f exp=%s aec=%d agc=%d led=%d%%\n",
-                g_pid == OV3660_PID ? "OV3660" : (g_pid == OV2640_PID ? "OV2640" : "?"),
-                g_cfg.roi_x, g_cfg.roi_y, g_cfg.roi_w, g_cfg.roi_h,
-                g_cfg.manual_exposure ? "manual" : "auto-lock", g_cfg.aec, g_cfg.agc,
-                g_cfg.led_pct);
+  Serial.printf("# cam sensor=%s roi=%.2f,%.2f,%.2f,%.2f", sensorName(), g_roi.x, g_roi.y,
+                g_roi.w, g_roi.h);
+  for (const auto& q : g_params) Serial.printf(" %s=%d", q.key, q.val);
+  Serial.println();
 }
 
 void handleCommand(char* line) {
   for (char* p = line; *p; ++p) *p = static_cast<char>(toupper(static_cast<unsigned char>(*p)));
+  char* args = strchr(line, ';');
+  if (args) *args++ = '\0';
+
+  if (!strcmp(line, "SET")) {
+    char* save = nullptr;
+    char* key = args ? strtok_r(args, ";", &save) : nullptr;
+    char* num = key ? strtok_r(nullptr, ";", &save) : nullptr;
+    if (!key || !num || !setParam(key, atoi(num))) return;
+    printInfo();
+    return;
+  }
+
   float v[4] = {0, 0, 0, 0};
   int n = 0;
-  char* args = strchr(line, ';');
   if (args) {
-    *args++ = '\0';
     char* save = nullptr;
     for (char* tok = strtok_r(args, ";", &save); tok && n < 4; tok = strtok_r(nullptr, ";", &save))
       v[n++] = strtof(tok, nullptr);
   }
+
   if (!strcmp(line, "LOCK")) {
-    g_cfg.manual_exposure = false;
     autoThenLock();
   } else if (!strcmp(line, "EXP") && n >= 2) {
-    g_cfg.manual_exposure = true;
-    g_cfg.aec = constrain(static_cast<int>(v[0]), 0, 1200);
-    g_cfg.agc = constrain(static_cast<int>(v[1]), 0, 30);
-    applyManualExposure();
+    setParam("aec", 0);
+    setParam("agc", 0);
+    setParam("aec_value", static_cast<int>(v[0]));
+    setParam("agc_gain", static_cast<int>(v[1]));
   } else if (!strcmp(line, "ROI") && n >= 4) {
-    if (v[0] >= 0 && v[1] >= 0 && v[2] > 0 && v[3] > 0 && v[0] + v[2] <= 1 && v[1] + v[3] <= 1) {
-      g_cfg.roi_x = v[0];
-      g_cfg.roi_y = v[1];
-      g_cfg.roi_w = v[2];
-      g_cfg.roi_h = v[3];
-    }
+    setRoi(v[0], v[1], v[2], v[3]);
   } else if (!strcmp(line, "LED") && n >= 1) {
-    setLed(static_cast<int>(v[0]));
+    setParam("led", static_cast<int>(v[0]));
   } else if (!strcmp(line, "SAVE")) {
     saveConfig();
   } else if (!strcmp(line, "INFO")) {
@@ -276,41 +398,152 @@ void pollSerial() {
   }
 }
 
+// --------------------------------------------------- ajuste ao vivo pela web
+
 #if CAM_WIFI_DEBUG
-// Quadro atual em JPEG com a ROI desenhada em verde (para posicionar a câmera).
-void handleSnapshot() {
+
+httpd_handle_t g_httpd = nullptr;         // porta 80: página e comandos
+httpd_handle_t g_stream_httpd = nullptr;  // porta 81: só o vídeo
+
+// O servidor HTTP atende uma requisição por vez; como o vídeo nunca termina, ele
+// precisa de um servidor próprio para não bloquear a página e os controles.
+
+bool grabJpeg(uint8_t** jpg, size_t* len, int quality) {
+  CamLock lock(1000);
+  if (!lock.ok) return false;
   camera_fb_t* fb = esp_camera_fb_get();
-  if (!fb) {
-    g_server.send(503, "text/plain", "sem quadro");
-    return;
-  }
-  size_t x0, y0, x1, y1;
-  roiPixels(fb, x0, y0, x1, y1);
-  auto px = [&](size_t x, size_t y) {
-    uint8_t* p = fb->buf + (y * fb->width + x) * 2;
-    p[0] = 0x07;  // verde puro em RGB565 (0x07E0), byte alto primeiro
-    p[1] = 0xE0;
-  };
-  for (size_t x = x0; x < x1; ++x) {
-    px(x, y0);
-    px(x, y1 - 1);
-  }
-  for (size_t y = y0; y < y1; ++y) {
-    px(x0, y);
-    px(x1 - 1, y);
-  }
+  if (!fb) return false;
+  const bool ok = frame2jpg(fb, quality, jpg, len);
+  esp_camera_fb_return(fb);
+  return ok;
+}
+
+bool queryArg(httpd_req_t* req, const char* key, char* out, size_t cap) {
+  char q[96];
+  if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK) return false;
+  return httpd_query_key_value(q, key, out, cap) == ESP_OK;
+}
+
+esp_err_t okReply(httpd_req_t* req) {
+  httpd_resp_set_type(req, "text/plain");
+  return httpd_resp_send(req, "ok", 2);
+}
+
+esp_err_t badReply(httpd_req_t* req) {
+  return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "pedido invalido");
+}
+
+esp_err_t indexHandler(httpd_req_t* req) {
+  httpd_resp_set_type(req, "text/html; charset=utf-8");
+  return httpd_resp_send(req, kTunerHtml, HTTPD_RESP_USE_STRLEN);
+}
+
+esp_err_t statusHandler(httpd_req_t* req) {
+  static char buf[1536];
+  int n = 0;
+#define ADD(...) n += snprintf(buf + n, sizeof(buf) - n, __VA_ARGS__)
+  ADD("{\"sensor\":\"%s\",\"roi\":[%.3f,%.3f,%.3f,%.3f]", sensorName(), g_roi.x, g_roi.y, g_roi.w,
+      g_roi.h);
+  for (const auto& q : g_params) ADD(",\"%s\":%d", q.key, q.val);
+  const CamSample s = g_last;
+  const RoiStats st = g_stats;
+  ADD(",\"ms\":%lu,\"h\":%.3f,\"s\":%.3f,\"v\":%.3f,\"L\":%.3f,\"a\":%.3f,\"b\":%.3f,\"valid\":%.3f",
+      static_cast<unsigned long>(s.cam_ms), s.h, s.s, s.v, s.l, s.a, s.b, s.valid_frac);
+  ADD(",\"hi\":%.2f,\"lo\":%.2f,\"rgb\":[%u,%u,%u],\"hist\":[", st.hi_pct, st.lo_pct, st.r, st.g,
+      st.b);
+  for (int i = 0; i < 32; ++i) ADD(i ? ",%u" : "%u", static_cast<unsigned>(st.hist[i]));
+  ADD("]}");
+#undef ADD
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, buf, n);
+}
+
+esp_err_t setHandler(httpd_req_t* req) {
+  char k[24], v[16];
+  if (!queryArg(req, "k", k, sizeof(k)) || !queryArg(req, "v", v, sizeof(v)) ||
+      !setParam(k, atoi(v)))
+    return badReply(req);
+  return okReply(req);
+}
+
+esp_err_t roiHandler(httpd_req_t* req) {
+  char a[4][12];
+  const char* names[4] = {"x", "y", "w", "h"};
+  for (int i = 0; i < 4; ++i)
+    if (!queryArg(req, names[i], a[i], sizeof(a[i]))) return badReply(req);
+  if (!setRoi(atof(a[0]), atof(a[1]), atof(a[2]), atof(a[3]))) return badReply(req);
+  return okReply(req);
+}
+
+esp_err_t cmdHandler(httpd_req_t* req) {
+  char c[12];
+  if (!queryArg(req, "c", c, sizeof(c))) return badReply(req);
+  if (!strcmp(c, "lock"))
+    autoThenLock();
+  else if (!strcmp(c, "save"))
+    saveConfig();
+  else
+    return badReply(req);
+  return okReply(req);
+}
+
+// Foto em JPEG qualidade alta, sem desenhos (para documentar no TCC).
+esp_err_t snapHandler(httpd_req_t* req) {
   uint8_t* jpg = nullptr;
   size_t len = 0;
-  const bool ok = frame2jpg(fb, 80, &jpg, &len);
-  esp_camera_fb_return(fb);
-  if (!ok) {
-    g_server.send(500, "text/plain", "falha JPEG");
-    return;
-  }
-  g_server.setContentLength(len);
-  g_server.send(200, "image/jpeg", "");
-  g_server.sendContent(reinterpret_cast<const char*>(jpg), len);
+  if (!grabJpeg(&jpg, &len, 90))
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "sem quadro");
+  httpd_resp_set_type(req, "image/jpeg");
+  httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=captura.jpg");
+  const esp_err_t r = httpd_resp_send(req, reinterpret_cast<const char*>(jpg), len);
   free(jpg);
+  return r;
+}
+
+// Vídeo MJPEG sem desenhos: a ROI é desenhada pelo navegador, então o que se vê
+// é exatamente o que a medição usa.
+esp_err_t streamHandler(httpd_req_t* req) {
+  httpd_resp_set_type(req, "multipart/x-mixed-replace;boundary=frame");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  char head[96];
+  for (;;) {
+    uint8_t* jpg = nullptr;
+    size_t len = 0;
+    if (!grabJpeg(&jpg, &len, 70)) {
+      delay(50);
+      continue;
+    }
+    const int hl = snprintf(head, sizeof(head),
+                            "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
+                            static_cast<unsigned>(len));
+    esp_err_t r = httpd_resp_send_chunk(req, head, hl);
+    if (r == ESP_OK) r = httpd_resp_send_chunk(req, reinterpret_cast<const char*>(jpg), len);
+    if (r == ESP_OK) r = httpd_resp_send_chunk(req, "\r\n", 2);
+    free(jpg);
+    if (r != ESP_OK) return r;  // o navegador fechou a conexão
+    delay(40);                  // cede o mutex para a medição e limita a ~10 fps
+  }
+}
+
+void startTunerServer() {
+  httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+  cfg.server_port = 80;
+  cfg.stack_size = 8192;
+  cfg.max_uri_handlers = 10;
+  httpd_uri_t pages[] = {
+      {"/", HTTP_GET, indexHandler, nullptr},   {"/status", HTTP_GET, statusHandler, nullptr},
+      {"/set", HTTP_GET, setHandler, nullptr},  {"/roi", HTTP_GET, roiHandler, nullptr},
+      {"/cmd", HTTP_GET, cmdHandler, nullptr},  {"/snap", HTTP_GET, snapHandler, nullptr},
+  };
+  if (httpd_start(&g_httpd, &cfg) == ESP_OK)
+    for (auto& u : pages) httpd_register_uri_handler(g_httpd, &u);
+
+  cfg.server_port = 81;
+  cfg.ctrl_port += 1;
+  httpd_uri_t stream = {"/stream", HTTP_GET, streamHandler, nullptr};
+  if (httpd_start(&g_stream_httpd, &cfg) == ESP_OK)
+    httpd_register_uri_handler(g_stream_httpd, &stream);
 }
 #endif
 
@@ -318,11 +551,12 @@ void handleSnapshot() {
 
 void setup() {
   Serial.begin(115200);
+  g_cam_mutex = xSemaphoreCreateMutex();
   loadConfig();
 
   ledcSetup(kLedChannel, 5000, 8);
   ledcAttachPin(CAM_PIN_FLASH_LED, kLedChannel);
-  setLed(g_cfg.led_pct);
+  applyLed(paramVal("led"));
 
   if (!initCamera()) {
     for (;;) {
@@ -330,15 +564,13 @@ void setup() {
       delay(2000);
     }
   }
-  if (g_cfg.manual_exposure)
-    applyManualExposure();
-  else
-    autoThenLock();
+  applyAll();
+  // Configuração salva com aec=1 mantém o comportamento antigo: automático por 3 s e trava.
+  if (paramVal("aec")) autoThenLock();
 
 #if CAM_WIFI_DEBUG
   WiFi.softAP("torrador-cam", "torrador123");
-  g_server.on("/", handleSnapshot);
-  g_server.begin();
+  startTunerServer();
 #endif
   printInfo();
 }
@@ -346,9 +578,6 @@ void setup() {
 void loop() {
   static uint32_t last = 0;
   pollSerial();
-#if CAM_WIFI_DEBUG
-  g_server.handleClient();
-#endif
   const uint32_t now = millis();
   if (now - last < kPeriodMs) {
     delay(5);
