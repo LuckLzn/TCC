@@ -2,6 +2,7 @@ import colorsys
 import queue
 import threading
 import time
+import os
 import tkinter as tk
 from tkinter import ttk
 import serial
@@ -203,11 +204,18 @@ class SupervisorTorrador(tk.Tk):
             self.ser = serial.Serial(porta, BAUD, timeout=0.5)
             time.sleep(1.5)
             self.ser.write(b"MODE;LOG\n")
-            nome_csv = f"torra_{time.strftime('%Y%m%d_%H%M%S')}.csv"
-            self.arquivo_csv = open(nome_csv, "w", encoding="utf-8")
+
+            pasta_logs = os.path.join("data", "py_monitor_log")
+            os.makedirs(pasta_logs, exist_ok=True)
+
+            nome_arquivo = f"torra_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+            caminho_csv = os.path.join(pasta_logs, nome_arquivo)
+
+            self.arquivo_csv = open(caminho_csv, "w", encoding="utf-8")
             self.rodando = True
             self.btn_conectar.config(text="Desconectar", bg="#da3633")
-            self.lbl_arquivo.config(text=f"Gravando: {nome_csv}", fg="#3fb950")
+            self.lbl_arquivo.config(text=f"Gravando: {caminho_csv}", fg="#3fb950")
+
             threading.Thread(target=self._thread_serial, daemon=True).start()
         except Exception as e:
             self._log_msg(f"Erro ao abrir {porta}: {e}")
