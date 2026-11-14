@@ -25,6 +25,8 @@
 #include "ror.h"
 #include "safety.h"
 #include "settings.h"
+#include "temp_filter.h"
+
 
 using namespace roaster;
 
@@ -74,6 +76,7 @@ struct Lock {
 };
 
 Max6675 g_tc(pins::kTcSck, pins::kTcCs, pins::kTcSo);
+static TempFilter g_temp_filter;
 
 // ---------------------------------------------------------------------------
 // ControlTask — Core 1, 1 Hz
@@ -108,10 +111,13 @@ void controlTask(void*) {
     const float t = now / 1000.0f;
 
     // 1) Termopar
-    float temp = 0.0f;
-    tc_ok = g_tc.read(temp, tc_open);
+    float raw_temp = bt;
+    const bool driver_ok = g_tc.read(raw_temp, tc_open);
+
+    float filtered_temp = bt;
+    tc_ok = g_temp_filter.push(raw_temp, driver_ok, filtered_temp);
     if (tc_ok) {
-      bt = temp;
+      bt = filtered_temp;
       last_tc_ok_ms = now;
       ror.add(t, bt);
     }

@@ -25,7 +25,7 @@ Fault SafetyMonitor::evaluate(const SafetyInputs& in) {
         overtemp_pending_ = true;
         overtemp_since_ms_ = in.now_ms;
       }
-      if (overtemp_pending_ && (in.now_ms - overtemp_since_ms_ >= 1000)) {
+      if (overtemp_pending_ && (in.now_ms - overtemp_since_ms_ >= overtemp_grace_ms )) {
         return Fault::OverTemp;
       }
     } else {

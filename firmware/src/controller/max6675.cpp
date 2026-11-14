@@ -38,18 +38,13 @@ bool Max6675::read(float& temp_c, bool& open_circuit) {
     return false;
   }
   open_cnt_ = 0;
-  if (v & 0x8002) { rejects_++; return false; }  // bits fixos corrompidos
 
-  const float t = static_cast<float>(v >> 3) * 0.25f;
-  if (have_ && fabsf(t - last_c_) > kMaxStepC && spikes_ < kMaxConsecRejects) {
-    spikes_++;
+  // D15 é sempre 0 e D1 (ID) é sempre 0 num MAX6675 saudável.
+  if (v & 0x8002) {
     rejects_++;
-    return false;  // salto impossível: descarta
+    return false;
   }
-  spikes_ = 0;
-  have_ = true;
-  last_c_ = t;
-  temp_c = t;
-  return true;
 
+  temp_c = static_cast<float>(v >> 3) * 0.25f;
+  return true;
 }

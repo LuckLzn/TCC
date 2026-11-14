@@ -16,9 +16,7 @@ class Max6675 {
 
  private:
   uint8_t sck_, cs_, so_;
-  bool have_ = false;
-  float last_c_ = 0.0f;
-  uint8_t spikes_ = 0, open_cnt_ = 0;
+  uint8_t  open_cnt_ = 0;
   uint16_t raw_ = 0;
   uint32_t rejects_ = 0;
 };
