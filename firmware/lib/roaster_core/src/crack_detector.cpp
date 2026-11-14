@@ -10,7 +10,7 @@ CrackDetector::CrackDetector(const CrackDetectorConfig& cfg) { configure(cfg); }
 
 void CrackDetector::configure(const CrackDetectorConfig& cfg) {
   cfg_ = cfg;
-  if (!isPowerOfTwo(cfg_.n) || cfg_.n > kMaxN) cfg_.n = 512;
+  if (cfg_.n < 64 || !isPowerOfTwo(cfg_.n) || cfg_.n > kMaxN) cfg_.n = 1024;
   hannWindow(window_, cfg_.n);
   reset();
 }
@@ -20,6 +20,7 @@ void CrackDetector::reset() {
   band_energy_ = 0.0f;
   low_floor_ = 0.0f;
   low_energy_ = 0.0f;
+  peak_snr_ = 0.0f;
   frames_ = 0;
   has_tail_ = false;
   refractory_left_ = 0;
@@ -74,7 +75,6 @@ bool CrackDetector::analyzeFrame(const float* x) {
 
   frames_++;
   if (frames_ <= cfg_.warmup_frames) {
-    // Média simples durante o aquecimento para inicializar os pisos de ruído.
     noise_floor_ += (band - noise_floor_) / static_cast<float>(frames_);
     low_floor_ += (low - low_floor_) / static_cast<float>(frames_);
     return false;
@@ -83,6 +83,8 @@ bool CrackDetector::analyzeFrame(const float* x) {
   if (refractory_left_ > 0) refractory_left_--;
 
   const float band_snr = noise_floor_ > 0.0f ? band / noise_floor_ : 0.0f;
+  if (band_snr > peak_snr_) peak_snr_ = band_snr;
+
   const float low_snr = low_floor_ > 0.0f ? low / low_floor_ : 1.0f;
   const bool loud = band_snr > cfg_.threshold;
   const bool high_pitched = band_snr >= cfg_.band_over_low * (low_snr > 1.0f ? low_snr : 1.0f);
@@ -92,7 +94,7 @@ bool CrackDetector::analyzeFrame(const float* x) {
     refractory_left_ = static_cast<size_t>(ceilf(cfg_.refractory_s / hop_s)) + 1;
     return true;
   }
-  // Pisos só se adaptam em blocos "calmos" (um estalo não contamina a referência).
+
   if (!loud) {
     noise_floor_ += cfg_.noise_alpha * (band - noise_floor_);
     if (low_snr < cfg_.threshold) low_floor_ += cfg_.noise_alpha * (low - low_floor_);
@@ -109,7 +111,7 @@ void PopWindow::add(uint32_t t_ms) {
 size_t PopWindow::countSince(uint32_t now_ms, uint32_t window_ms) const {
   size_t c = 0;
   for (size_t i = 0; i < count_; ++i)
-    if (now_ms - t_[i] <= window_ms) c++;  // aritmética sem sinal tolera overflow de millis()
+    if (now_ms - t_[i] <= window_ms) c++;
   return c;
 }
 

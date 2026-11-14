@@ -6,7 +6,7 @@ namespace settings {
 
 namespace {
 constexpr const char* kNs = "roaster";
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 }  // namespace
 
 void load(Settings& s) {

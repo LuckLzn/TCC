@@ -316,14 +316,26 @@ void audioTask(void*) {
     if (!audio::readBlock(block, cfg::kAudioBlock)) continue;
     samples += cfg::kAudioBlock;
     const uint32_t now = millis();
+
     if (now - t0 >= 2000) {
       g_audio_fs = samples * 1000.0f / (now - t0);
       samples = 0;
       t0 = now;
+
+      // Sincroniza fs_hz do detector com a taxa real medida (apenas fora da detecção ativa)
+      if (!g_audio_active &&
+          g_audio_fs > 8000.0f && g_audio_fs < 100000.0f &&
+          std::fabs(g_audio_fs - detector.config().fs_hz) > 0.03f * g_audio_fs) {
+        CrackDetectorConfig c = detector.config();
+        c.fs_hz = g_audio_fs;
+        c.n = cfg::kAudioBlock;
+        detector.configure(c);
+      }
     }
+
     if (g_crack_cfg_dirty) {
-      CrackDetectorConfig c;
-      c.fs_hz = cfg::kAudioFs;
+      CrackDetectorConfig c = detector.config();
+      c.fs_hz = (g_audio_fs > 8000.0f && g_audio_fs < 100000.0f) ? g_audio_fs : cfg::kAudioFs;
       c.n = cfg::kAudioBlock;
       {
         Lock l;
@@ -333,15 +345,16 @@ void audioTask(void*) {
       detector.configure(c);
       g_crack_cfg_dirty = false;
     }
+
     const bool active = g_audio_active;
     if (active && !was_active) detector.reset();
     was_active = active;
     if (!active) continue;
+
     if (detector.process(block)) xQueueSend(g_pop_q, &now, 0);
     g_audio_snr = detector.snr();
   }
 }
-
 // ---------------------------------------------------------------------------
 // CamRxTask — Core 0
 // ---------------------------------------------------------------------------

@@ -17,21 +17,7 @@ const char* faultName(Fault f) {
 Fault SafetyMonitor::evaluate(const SafetyInputs& in) {
   if (in.tc_open) return Fault::TcOpen;
   if (in.now_ms - in.last_tc_ok_ms > cfg_.tc_stale_ms) return Fault::TcStale;
-
-  // Ignora pico espúrio de SPI (>= 450 °C) sem resetar o temporizador caso já esteja pendente
-  if (in.bt_c < 450.0f) {
-    if (in.bt_c > cfg_.max_bt_c) {
-      if (!overtemp_pending_) {
-        overtemp_pending_ = true;
-        overtemp_since_ms_ = in.now_ms;
-      }
-      if (overtemp_pending_ && (in.now_ms - overtemp_since_ms_ >= overtemp_grace_ms )) {
-        return Fault::OverTemp;
-      }
-    } else {
-      overtemp_pending_ = false;
-    }
-  }
+  if (in.bt_c > cfg_.max_bt_c) return Fault::OverTemp;
 
   const bool heating = in.heater_pct > 0.5f;
   if (heating && in.now_ms - in.last_zc_ms > cfg_.zc_timeout_ms) return Fault::NoZeroCross;

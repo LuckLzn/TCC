@@ -161,7 +161,7 @@ class SupervisorTorrador(tk.Tk):
             ("START", "START", "#1f6feb"),
             ("CHARGE", "CHARGE", "#238636"),
             ("DROP", "DROP", "#d29922"),
-            ("STOP", "STOP", "#da3633"),
+            ("ABORT", "ABORT", "#da3633"),
         ]
         for rotulo, cmd, cor in botoes_rapidos:
             tk.Button(

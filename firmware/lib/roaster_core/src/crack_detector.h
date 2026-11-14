@@ -20,8 +20,8 @@
 namespace roaster {
 
 struct CrackDetectorConfig {
-  float fs_hz = 16000.0f;
-  size_t n = 512;               // amostras por bloco (potência de 2, <= kMaxN)
+  float fs_hz = 86823.0f;       // taxa real medida no I2S-ADC do ESP32
+  size_t n = 1024;              // 1024 pontos = ~84,8 Hz/bin (usa kMaxN já alocado)
   float band_lo_hz = 2000.0f;
   float band_hi_hz = 5000.0f;
   float threshold = 4.0f;       // energia da banda / piso de ruído da banda
@@ -30,7 +30,7 @@ struct CrackDetectorConfig {
   float low_hi_hz = 1500.0f;
   float noise_alpha = 0.05f;    // velocidade de adaptação do piso de ruído
   float refractory_s = 0.08f;
-  size_t warmup_frames = 32;    // quadros iniciais usados só para estimar o piso
+  size_t warmup_frames = 128;   // ~755 ms a 86,8 kHz para estabilizar piso inicial
 };
 
 class CrackDetector {
@@ -50,6 +50,12 @@ class CrackDetector {
   float noiseFloor() const { return noise_floor_; }
   float lowEnergy() const { return low_energy_; }
   float snr() const { return noise_floor_ > 0.0f ? band_energy_ / noise_floor_ : 0.0f; }
+  float peakSnr() const { return peak_snr_; }
+  float consumePeakSnr() {
+    const float v = peak_snr_;
+    peak_snr_ = snr();
+    return v;
+  }
   float lowSnr() const { return low_floor_ > 0.0f ? low_energy_ / low_floor_ : 0.0f; }
   uint32_t pops() const { return pops_; }
 
@@ -59,7 +65,7 @@ class CrackDetector {
 
   float window_[kMaxN];
   float frame_[kMaxN];
-  float tail_[kMaxN / 2];  // 2ª metade do bloco anterior
+  float tail_[kMaxN / 2];
   bool has_tail_ = false;
   float re_[kMaxN];
   float im_[kMaxN];
@@ -67,6 +73,7 @@ class CrackDetector {
   float band_energy_ = 0.0f;
   float low_floor_ = 0.0f;
   float low_energy_ = 0.0f;
+  float peak_snr_ = 0.0f;
   size_t frames_ = 0;
   size_t refractory_left_ = 0;
   uint32_t pops_ = 0;

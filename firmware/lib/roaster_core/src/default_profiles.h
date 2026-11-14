@@ -21,7 +21,7 @@ inline Profile profile_htst() {
   p.fan_roast_pct = 85.000f;
   p.fan_cool_pct = 100.000f;
   p.dry_end_temp_c = 160.000f;
-  p.fc_arm_temp_c = 190.000f;
+  p.fc_arm_temp_c = 175.000f;
   p.fc_fallback_temp_c = 212.000f;
   p.dev_ror_c_per_min = 8.000f;
   p.dtr_target = 0.160f;
