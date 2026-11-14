@@ -54,6 +54,8 @@ class SafetyMonitor {
   Fault active_ = Fault::None;
   uint32_t fan_low_since_ms_ = 0;
   bool fan_low_ = false;
+  bool overtemp_pending_ = false;
+  uint32_t overtemp_since_ms_ = 0;
 };
 
 }  // namespace roaster

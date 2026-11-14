@@ -17,7 +17,21 @@ const char* faultName(Fault f) {
 Fault SafetyMonitor::evaluate(const SafetyInputs& in) {
   if (in.tc_open) return Fault::TcOpen;
   if (in.now_ms - in.last_tc_ok_ms > cfg_.tc_stale_ms) return Fault::TcStale;
-  if (in.bt_c > cfg_.max_bt_c) return Fault::OverTemp;
+
+  // Ignora pico espúrio de SPI (>= 450 °C) sem resetar o temporizador caso já esteja pendente
+  if (in.bt_c < 450.0f) {
+    if (in.bt_c > cfg_.max_bt_c) {
+      if (!overtemp_pending_) {
+        overtemp_pending_ = true;
+        overtemp_since_ms_ = in.now_ms;
+      }
+      if (overtemp_pending_ && (in.now_ms - overtemp_since_ms_ >= 1000)) {
+        return Fault::OverTemp;
+      }
+    } else {
+      overtemp_pending_ = false;
+    }
+  }
 
   const bool heating = in.heater_pct > 0.5f;
   if (heating && in.now_ms - in.last_zc_ms > cfg_.zc_timeout_ms) return Fault::NoZeroCross;
@@ -44,6 +58,7 @@ bool SafetyMonitor::clear(const SafetyInputs& in) {
   SafetyInputs probe = in;
   probe.heater_pct = 0.0f;  // ao limpar, a resistência está desligada
   fan_low_ = false;
+  overtemp_pending_ = false;
   if (evaluate(probe) != Fault::None) return false;
   if (in.bt_c > cfg_.max_bt_c - cfg_.clear_margin_c) return false;
   active_ = Fault::None;
