@@ -21,11 +21,13 @@ struct Profile {
   float fan_roast_pct = 85.0f;     // PWM do soprador durante a torra
   float fan_cool_pct = 100.0f;     // PWM do soprador no resfriamento
   float dry_end_temp_c = 160.0f;   // marco fim da secagem / início Maillard (só registro)
-  float fc_arm_temp_c = 190.0f;   // habilita o detector acústico (seção 3.5.3)
+  float fc_arm_temp_c = 195.0f;    // arma o detector acústico (trava até sair da MAILLARD)
   float fc_fallback_temp_c = 212.0f;  // FC marcado por temperatura se não houver detecção
   float dev_ror_c_per_min = 6.0f;  // RoR alvo após o FC (SP re-ancorado na BT do FC)
   float dtr_target = 0.20f;        // razão de desenvolvimento alvo (0..1)
-  float drop_hue_deg = 0.0f;       // corta se matiz <= valor (0 desativa o critério de cor)
+  float drop_l_star = 0.0f;        // corta se CIE L* <= valor (0 desativa); principal
+  float drop_hue_deg = 0.0f;       // corta se matiz <= valor (0 desativa); legado
+  float drop_color_hold_s = 5.0f;  // debounce temporal do critério de cor [s]
   float drop_max_bt_c = 225.0f;    // corte por temperatura (limite de segurança do perfil)
 
   // SP(t) por interpolação linear, saturando nos extremos.

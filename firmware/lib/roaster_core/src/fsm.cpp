@@ -46,6 +46,11 @@ const char* dropReasonName(DropReason r) {
 }
 
 void RoastFsm::enter(State s, FsmOutputs& out, RoastEvent ev) {
+  if (s != state_) {
+    // Arme e debounce de cor nunca atravessam uma troca de estado.
+    fc_armed_ = false;
+    color_since_s_ = -1.0f;
+  }
   state_ = s;
   if (ev != RoastEvent::None) out.event = ev;
 }
@@ -77,6 +82,8 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
       case State::Done:
         if (in.cmd_start && profile_.valid()) {
           t_fc_ = -1.0f;
+          fc_armed_ = false;
+          color_since_s_ = -1.0f;
           drop_reason_ = DropReason::None;
           dev_time_final_ = roast_time_final_ = 0.0f;
           enter(State::Preheat, out, RoastEvent::Start);
@@ -107,10 +114,10 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
         break;
 
       case State::Maillard: {
-        const bool armed = in.bt_c >= profile_.fc_arm_temp_c;
+        if (in.bt_c >= profile_.fc_arm_temp_c) fc_armed_ = true;  // latch
         if (in.cmd_drop) {
           dropTo(out, DropReason::Manual);
-        } else if (armed && in.pops_in_window >= cfg_.fc_min_pops) {
+        } else if (fc_armed_ && in.pops_in_window >= cfg_.fc_min_pops) {
           t_fc_ = in.t_s;
           bt_fc_ = in.bt_c;
           enter(State::Development, out, RoastEvent::FirstCrack);
@@ -127,12 +134,31 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
       case State::Development: {
         const float t_fc_roast = t_fc_ - t_charge_;
         const float dev = in.t_s - t_fc_;
+
+        // Critério de cor com debounce: precisa ficar atendido, com câmera válida,
+        // por drop_color_hold_s segundos seguidos. Qualquer amostra fora do alvo ou
+        // inválida reinicia a contagem.
+        const bool use_l = profile_.drop_l_star > 0.0f;
+        const bool use_h = profile_.drop_hue_deg > 0.0f;
+        bool color_hit = false;
+        if ((use_l || use_h) && in.color_valid && in.l_star > 0.0f) {
+          color_hit = (!use_l || in.l_star <= profile_.drop_l_star) &&
+                      (!use_h || in.hue_deg <= profile_.drop_hue_deg);
+        }
+        if (!color_hit) {
+          color_since_s_ = -1.0f;
+        } else if (color_since_s_ < 0.0f) {
+          color_since_s_ = in.t_s;
+        }
+        const bool color_drop =
+            color_hit && in.t_s - color_since_s_ >= profile_.drop_color_hold_s;
+        out.color_hold_s = color_hit ? in.t_s - color_since_s_ : 0.0f;
+
         if (in.cmd_drop) {
           dropTo(out, DropReason::Manual);
         } else if (dev >= developmentTimeForDtr(t_fc_roast, profile_.dtr_target)) {
           dropTo(out, DropReason::Dtr);
-        } else if (profile_.drop_hue_deg > 0.0f && in.color_valid &&
-                   in.hue_deg <= profile_.drop_hue_deg) {
+        } else if (color_drop) {
           dropTo(out, DropReason::Color);
         } else if (in.bt_c >= profile_.drop_max_bt_c) {
           dropTo(out, DropReason::MaxTemp);
@@ -179,7 +205,7 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
       out.sp_c = profile_.setpoint(t);
       out.sp_slope_c_per_s = profile_.setpointSlope(t);
       out.fan_pct = profile_.fan_roast_pct;
-      out.crack_armed = state_ == State::Maillard && in.bt_c >= profile_.fc_arm_temp_c;
+      out.crack_armed = state_ == State::Maillard && fc_armed_;
       out.roast_time_s = t;
       break;
     }

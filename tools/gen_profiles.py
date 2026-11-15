@@ -22,16 +22,9 @@ MAX_POINTS = 16
 ORDER = ["HTST", "MTMT", "LTLT"]
 
 FIELDS = [
-    "charge_temp_c",
-    "fan_roast_pct",
-    "fan_cool_pct",
-    "dry_end_temp_c",
-    "fc_arm_temp_c",
-    "fc_fallback_temp_c",
-    "dev_ror_c_per_min",
-    "dtr_target",
-    "drop_hue_deg",
-    "drop_max_bt_c",
+    "charge_temp_c", "fan_roast_pct", "fan_cool_pct", "dry_end_temp_c",
+    "fc_arm_temp_c", "fc_fallback_temp_c", "dev_ror_c_per_min", "dtr_target",
+    "drop_l_star", "drop_hue_deg", "drop_color_hold_s", "drop_max_bt_c",
 ]
 
 
@@ -60,6 +53,10 @@ def validate(p: dict, src: str = "") -> None:
         fail("drop_max_bt_c deve ser maior que fc_arm_temp_c")
     if p["fc_fallback_temp_c"] < p["fc_arm_temp_c"]:
         fail("fc_fallback_temp_c deve ser >= fc_arm_temp_c")
+    if not 0 <= p["drop_l_star"] < 100:
+        fail("drop_l_star deve estar entre 0 (desativado) e 100")
+    if p["drop_color_hold_s"] < 0:
+        fail("drop_color_hold_s não pode ser negativo")
     if max(bt for _, bt in pts) >= 250:
         fail("nenhum ponto pode chegar ao limite de segurança de 250 °C")
 

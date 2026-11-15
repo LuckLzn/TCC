@@ -21,11 +21,13 @@ inline Profile profile_htst() {
   p.fan_roast_pct = 85.000f;
   p.fan_cool_pct = 100.000f;
   p.dry_end_temp_c = 160.000f;
-  p.fc_arm_temp_c = 175.000f;
+  p.fc_arm_temp_c = 195.000f;
   p.fc_fallback_temp_c = 212.000f;
   p.dev_ror_c_per_min = 8.000f;
   p.dtr_target = 0.160f;
+  p.drop_l_star = 0.000f;
   p.drop_hue_deg = 0.000f;
+  p.drop_color_hold_s = 5.000f;
   p.drop_max_bt_c = 222.000f;
   return p;
 }
@@ -38,11 +40,13 @@ inline Profile profile_mtmt() {
   p.fan_roast_pct = 85.000f;
   p.fan_cool_pct = 100.000f;
   p.dry_end_temp_c = 160.000f;
-  p.fc_arm_temp_c = 190.000f;
+  p.fc_arm_temp_c = 195.000f;
   p.fc_fallback_temp_c = 212.000f;
   p.dev_ror_c_per_min = 6.000f;
   p.dtr_target = 0.200f;
+  p.drop_l_star = 53.000f;
   p.drop_hue_deg = 0.000f;
+  p.drop_color_hold_s = 5.000f;
   p.drop_max_bt_c = 222.000f;
   return p;
 }
@@ -55,11 +59,13 @@ inline Profile profile_ltlt() {
   p.fan_roast_pct = 85.000f;
   p.fan_cool_pct = 100.000f;
   p.dry_end_temp_c = 160.000f;
-  p.fc_arm_temp_c = 190.000f;
+  p.fc_arm_temp_c = 195.000f;
   p.fc_fallback_temp_c = 212.000f;
   p.dev_ror_c_per_min = 4.000f;
   p.dtr_target = 0.220f;
+  p.drop_l_star = 0.000f;
   p.drop_hue_deg = 0.000f;
+  p.drop_color_hold_s = 5.000f;
   p.drop_max_bt_c = 220.000f;
   return p;
 }

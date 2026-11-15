@@ -1,8 +1,13 @@
 // Máquina de Estados Finitos do torrador (RF-06, seção 3.5.3).
 //
 //  IDLE --START--> PREHEAT --CHARGE--> DRYING --BT>=dry_end--> MAILLARD
-//  MAILLARD --(armado BT>=190 °C e >=3 estalos em 10 s) ou BT>=fallback ou fim da curva--> DEVELOPMENT
-//  DEVELOPMENT --DTR alvo | cor alvo | BT máx | DROP--> COOLING --BT<50 °C--> DONE
+//  MAILLARD --(armado BT>=fc_arm_temp_c [195 °C] e >=fc_min_pops [4] estalos em fc_window_s [10 s])
+//             ou BT>=fallback ou fim da curva--> DEVELOPMENT
+//  DEVELOPMENT --DTR alvo | cor alvo (L*/matiz por drop_color_hold_s) | BT máx | DROP--> COOLING
+//  COOLING --BT<50 °C--> DONE
+//
+//  O arme do detector é TRAVADO (latch): uma vez que a BT atinge fc_arm_temp_c na
+//  MAILLARD, oscilações de ±1 °C do controle não zeram a contagem de estalos.
 //  IDLE --STEP--> STEP_TEST (malha aberta, Fase 1)   IDLE --MANUAL--> MANUAL
 //  qualquer estado --falha--> FAULT --RESET (falha eliminada)--> IDLE
 //
@@ -57,6 +62,7 @@ struct FsmInputs {
   bool color_valid = false;
   float hue_deg = 0.0f;
   Fault fault = Fault::None;
+  float l_star = 0.0f;        // CIE L* da câmera (só usado com color_valid)
 
   // Comandos (pulsos de 1 ciclo)
   bool cmd_start = false;
@@ -84,10 +90,11 @@ struct FsmOutputs {
   float fc_time_s = -1.0f;    // instante do FC (tempo de torra), -1 se não houve
   float dev_time_s = 0.0f;
   float dtr = 0.0f;
+  float color_hold_s = 0.0f;  // há quanto tempo o critério de cor está atendido
 };
 
 struct FsmConfig {
-  size_t fc_min_pops = 4;          // estalos para homologar o FC
+  size_t fc_min_pops = 4;          // estalos (já armado) para homologar o FC
   float fc_window_s = 10.0f;
   float cool_end_c = 50.0f;
   float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
@@ -118,6 +125,8 @@ class RoastFsm {
   float dev_time_final_ = 0.0f;
   float roast_time_final_ = 0.0f;
   DropReason drop_reason_ = DropReason::None;
+  bool fc_armed_ = false;            // latch do arme acústico (só na MAILLARD)
+  float color_since_s_ = -1.0f;      // início do trecho contínuo com cor no alvo
 };
 
 }  // namespace roaster

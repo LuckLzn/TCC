@@ -32,7 +32,8 @@ bool Profile::valid() const {
   if (n_points < 2 || n_points > kMaxPoints) return false;
   for (size_t i = 1; i < n_points; ++i)
     if (points[i].t_s <= points[i - 1].t_s) return false;
-  return dtr_target > 0.0f && dtr_target < 0.5f && drop_max_bt_c > fc_arm_temp_c;
+  return dtr_target > 0.0f && dtr_target < 0.5f && drop_max_bt_c > fc_arm_temp_c &&
+         drop_l_star >= 0.0f && drop_l_star < 100.0f && drop_color_hold_s >= 0.0f;
 }
 
 float developmentTimeForDtr(float t_fc_s, float dtr) {
