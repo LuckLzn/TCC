@@ -223,7 +223,7 @@ void controlTask(void*) {
       pops.reset();  // descarta ruídos antes de armar (Maillard >= 190 °C)
       in.pops_in_window = 0;
     } else {
-      in.pops_in_window = pops.countSince(now, 15000);  // janela de 15 s para confirmar FC
+      in.pops_in_window = pops.countSince(now, static_cast<uint32_t>(fsm.config().fc_window_s * 1000.0f)); // janela para confirmar FC
     }
 
     // 4) Cor

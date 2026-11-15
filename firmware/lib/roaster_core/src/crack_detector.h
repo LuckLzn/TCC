@@ -24,8 +24,8 @@ struct CrackDetectorConfig {
   size_t n = 1024;              // 1024 pontos = ~84,8 Hz/bin (usa kMaxN já alocado)
   float band_lo_hz = 2000.0f;
   float band_hi_hz = 5000.0f;
-  float threshold = 2.35f;       // energia da banda / piso de ruído da banda
-  float band_over_low = 1.50f;   // (banda/piso) / (graves/piso dos graves)
+  float threshold = 3.35f;       // energia da banda / piso de ruído da banda
+  float band_over_low = 1.70f;   // (banda/piso) / (graves/piso dos graves)
   float low_lo_hz = 40.0f;
   float low_hi_hz = 1500.0f;
   float noise_alpha = 0.05f;    // velocidade de adaptação do piso de ruído

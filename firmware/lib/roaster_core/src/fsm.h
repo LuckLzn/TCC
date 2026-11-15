@@ -87,7 +87,7 @@ struct FsmOutputs {
 };
 
 struct FsmConfig {
-  size_t fc_min_pops = 3;          // estalos para homologar o FC
+  size_t fc_min_pops = 4;          // estalos para homologar o FC
   float fc_window_s = 10.0f;
   float cool_end_c = 50.0f;
   float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
