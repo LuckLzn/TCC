@@ -58,4 +58,9 @@ constexpr float kCamMinValidFrac = 0.2f;
 constexpr int kCoreControl = 1;
 constexpr int kCoreDsp = 0;
 constexpr uint32_t kWatchdogS = 5;
+
+constexpr float kMinSafeFanPct = 35.0f;
+constexpr uint32_t kFanSpinUpMs = 2000;
 }  // namespace cfg
+
+    

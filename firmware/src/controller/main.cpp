@@ -103,6 +103,7 @@ void controlTask(void*) {
   float fan_override = -1.0f;  // <0: soprador automático (definido pelo perfil/FSM)
   HeaterMode prev_mode = HeaterMode::Off;
   bool crack_armed = false;
+  uint32_t fan_on_since_ms = 0;
 
   TickType_t last_wake = xTaskGetTickCount();
   for (;;) {
@@ -140,6 +141,7 @@ void controlTask(void*) {
           }
           in.cmd_start = true;
           ror.reset();
+          fan_override = -1.0f;
           break;
         }
         case CmdType::Charge: in.cmd_charge = true; break;
@@ -267,6 +269,18 @@ void controlTask(void*) {
     float fan_pct = o.fan_pct;
     const bool forced_fan = o.state == State::Cooling || o.state == State::Fault;
     if (fan_override >= 0.0f && !forced_fan) fan_pct = fan_override;
+
+    // Intertravamento instantâneo (0 ms) + 2 s de pré-ventilação antes de energizar a resistência
+
+    if (fan_pct < cfg::kMinSafeFanPct) {
+      fan_on_since_ms = 0;
+      u = 0.0f;
+    } else {
+      if (fan_on_since_ms == 0) fan_on_since_ms = now;
+      if (now - fan_on_since_ms < cfg::kFanSpinUpMs) {
+        u = 0.0f;
+      }
+    }
 
     // 7) Segurança com os valores que serão aplicados (soprador x resistência)
     si.heater_pct = u;
