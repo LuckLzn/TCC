@@ -102,6 +102,7 @@ void controlTask(void*) {
   uint32_t last_tc_ok_ms = millis();
   float fan_override = -1.0f;  // <0: soprador automático (definido pelo perfil/FSM)
   HeaterMode prev_mode = HeaterMode::Off;
+  bool crack_armed = false;
 
   TickType_t last_wake = xTaskGetTickCount();
   for (;;) {
@@ -210,8 +211,18 @@ void controlTask(void*) {
 
     // 3) Estalos detectados pelo microfone
     uint32_t pop_ms;
-    while (xQueueReceive(g_pop_q, &pop_ms, 0) == pdTRUE) pops.add(pop_ms);
-    in.pops_in_window = pops.countSince(now, static_cast<uint32_t>(fsm.config().fc_window_s * 1000));
+    while (xQueueReceive(g_pop_q, &pop_ms, 0) == pdTRUE) {
+      if (crack_armed) {
+        pops.add(pop_ms);
+      }
+    }
+
+    if (!crack_armed) {
+      pops.reset();  // descarta ruídos antes de armar (Maillard >= 190 °C)
+      in.pops_in_window = 0;
+    } else {
+      in.pops_in_window = pops.countSince(now, 15000);  // janela de 15 s para confirmar FC
+    }
 
     // 4) Cor
     CamSample cam;
@@ -240,6 +251,7 @@ void controlTask(void*) {
     in.fault = fault;
 
     const FsmOutputs o = fsm.step(in);
+    crack_armed = o.crack_armed;
     if (o.event == RoastEvent::Charge) pops.reset();
 
     // 6) Lei de controle
@@ -347,7 +359,10 @@ void audioTask(void*) {
     }
 
     const bool active = g_audio_active;
-    if (active && !was_active) detector.reset();
+    if (active && !was_active) {
+      detector.reset();
+      xQueueReset(g_pop_q);  // garante fila limpa ao iniciar a detecção
+    }
     was_active = active;
     if (!active) continue;
 

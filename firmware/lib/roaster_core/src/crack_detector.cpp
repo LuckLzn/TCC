@@ -73,8 +73,13 @@ bool CrackDetector::analyzeFrame(const float* x) {
   band_energy_ = band;
   low_energy_ = low;
 
+  // Garante pelo menos ~1,5 s de warmup independente da taxa fs_hz real (~86,8 kHz)
+  const float hop_s = static_cast<float>(n / 2) / cfg_.fs_hz;
+  const size_t min_warmup = static_cast<size_t>(1.5f / hop_s);
+  const size_t effective_warmup = cfg_.warmup_frames > min_warmup ? cfg_.warmup_frames : min_warmup;
+
   frames_++;
-  if (frames_ <= cfg_.warmup_frames) {
+  if (frames_ <= effective_warmup) {
     noise_floor_ += (band - noise_floor_) / static_cast<float>(frames_);
     low_floor_ += (low - low_floor_) / static_cast<float>(frames_);
     return false;
@@ -88,16 +93,18 @@ bool CrackDetector::analyzeFrame(const float* x) {
   const float low_snr = low_floor_ > 0.0f ? low / low_floor_ : 1.0f;
   const bool loud = band_snr > cfg_.threshold;
   const bool high_pitched = band_snr >= cfg_.band_over_low * (low_snr > 1.0f ? low_snr : 1.0f);
+
   if (loud && high_pitched && refractory_left_ == 0) {
     pops_++;
-    const float hop_s = static_cast<float>(n / 2) / cfg_.fs_hz;
     refractory_left_ = static_cast<size_t>(ceilf(cfg_.refractory_s / hop_s)) + 1;
     return true;
   }
 
-  if (!loud) {
-    noise_floor_ += cfg_.noise_alpha * (band - noise_floor_);
-    if (low_snr < cfg_.threshold) low_floor_ += cfg_.noise_alpha * (low - low_floor_);
+  // Atualiza o piso normalmente sem estalo; se travar em loud contínuo, adapta 20x mais devagar
+  const float alpha = loud ? (cfg_.noise_alpha * 0.05f) : cfg_.noise_alpha;
+  noise_floor_ += alpha * (band - noise_floor_);
+  if (low_snr < cfg_.threshold * 1.5f) {
+    low_floor_ += alpha * (low - low_floor_);
   }
   return false;
 }
