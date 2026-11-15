@@ -1,12 +1,15 @@
 import colorsys
+import os
 import queue
 import threading
 import time
-import os
 import tkinter as tk
 from tkinter import ttk
 import serial
 import serial.tools.list_ports
+
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
 
 BAUD = 115200
 
@@ -24,13 +27,22 @@ class SupervisorTorrador(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Supervisório — Torrador Multissensorial (30 g)")
-        self.geometry("920x620")
+        self.geometry("1280x740")
         self.configure(bg="#181a1f")
 
         self.ser = None
         self.rodando = False
         self.fila_rx = queue.Queue()
         self.arquivo_csv = None
+        self.cabecalho_salvo = False
+
+        # Buffers do gráfico em tempo real
+        self.t0_ms = None
+        self.hist_t = []
+        self.hist_bt = []
+        self.hist_sp = []
+        self.hist_heater = []
+        self.hist_fan = []
 
         self._configurar_estilos()
         self._construir_interface()
@@ -42,7 +54,7 @@ class SupervisorTorrador(tk.Tk):
         style.theme_use("clam")
         style.configure("Card.TFrame", background="#22262e", relief="flat")
         style.configure("Titulo.TLabel", background="#22262e", foreground="#8b949e", font=("Segoe UI", 9, "bold"))
-        style.configure("Valor.TLabel", background="#22262e", foreground="#f0f6fc", font=("Consolas", 18, "bold"))
+        style.configure("Valor.TLabel", background="#22262e", foreground="#f0f6fc", font=("Consolas", 16, "bold"))
         style.configure("Sub.TLabel", background="#22262e", foreground="#c9d1d9", font=("Consolas", 10))
 
     def _construir_interface(self):
@@ -62,54 +74,65 @@ class SupervisorTorrador(tk.Tk):
         )
         self.btn_conectar.pack(side="left", padx=10)
 
+        tk.Button(
+            top, text="Limpar Gráfico", command=self._limpar_grafico,
+            bg="#2d333b", fg="#c9d1d9", font=("Segoe UI", 9), relief="flat", padx=10, pady=3
+        ).pack(side="left", padx=4)
+
         self.lbl_arquivo = tk.Label(top, text="Desconectado", bg="#121417", fg="#8b949e", font=("Consolas", 9))
         self.lbl_arquivo.pack(side="right")
 
         # Faixa de Estado Principal
-        banner = tk.Frame(self, bg="#22262e", pady=10, padx=14)
-        banner.pack(fill="x", padx=12, pady=(10, 6))
+        banner = tk.Frame(self, bg="#22262e", pady=8, padx=14)
+        banner.pack(fill="x", padx=12, pady=(8, 6))
 
-        self.lbl_estado = tk.Label(banner, text="ESTADO: IDLE", bg="#22262e", fg="#58a6ff", font=("Consolas", 16, "bold"))
+        self.lbl_estado = tk.Label(banner, text="ESTADO: IDLE", bg="#22262e", fg="#58a6ff", font=("Consolas", 15, "bold"))
         self.lbl_estado.pack(side="left")
 
         self.lbl_tempo = tk.Label(banner, text="Torra: 0.0 s  |  Falha: NONE", bg="#22262e", fg="#c9d1d9", font=("Consolas", 12))
         self.lbl_tempo.pack(side="right")
 
-        # Grid principal (2x2 cartões)
-        grid = tk.Frame(self, bg="#181a1f")
-        grid.pack(fill="both", expand=True, padx=12, pady=4)
-        grid.columnconfigure(0, weight=1)
-        grid.columnconfigure(1, weight=1)
-        grid.rowconfigure(0, weight=1)
-        grid.rowconfigure(1, weight=1)
+        # Área central dividida: Esquerda (4 cartões) | Direita (Gráfico em tempo real)
+        corpo = tk.Frame(self, bg="#181a1f")
+        corpo.pack(fill="both", expand=True, padx=12, pady=4)
+        corpo.columnconfigure(0, weight=2)
+        corpo.columnconfigure(1, weight=3)
+        corpo.rowconfigure(0, weight=1)
 
-        # --- CARTÃO 1: TÉRMICA & CONTROLE ---
-        c_term = ttk.Frame(grid, style="Card.TFrame", padding=12)
-        c_term.grid(row=0, column=0, sticky="nsew", padx=(0, 6), pady=(0, 6))
+        # --- COLUNA ESQUERDA: 4 CARTÕES ---
+        col_esq = tk.Frame(corpo, bg="#181a1f")
+        col_esq.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        col_esq.columnconfigure(0, weight=1)
+        for r in range(4):
+            col_esq.rowconfigure(r, weight=1)
+
+        # CARTÃO 1: TÉRMICA & CONTROLE
+        c_term = ttk.Frame(col_esq, style="Card.TFrame", padding=10)
+        c_term.grid(row=0, column=0, sticky="nsew", pady=(0, 6))
         ttk.Label(c_term, text="MALHA TÉRMICA (SIMC PI + FF)", style="Titulo.TLabel").pack(anchor="w")
 
         self.lbl_bt = ttk.Label(c_term, text="BT: --.-- °C", style="Valor.TLabel")
-        self.lbl_bt.pack(anchor="w", pady=(6, 0))
+        self.lbl_bt.pack(anchor="w", pady=(2, 0))
 
         self.lbl_sp_err = ttk.Label(c_term, text="SP: --.-- °C   |   Erro: --.-- °C", style="Sub.TLabel")
-        self.lbl_sp_err.pack(anchor="w", pady=2)
+        self.lbl_sp_err.pack(anchor="w")
 
         self.lbl_ror = ttk.Label(c_term, text="RoR: --.-- °C/min", style="Sub.TLabel")
-        self.lbl_ror.pack(anchor="w", pady=2)
+        self.lbl_ror.pack(anchor="w")
 
         self.lbl_atuadores = ttk.Label(c_term, text="Resistência: --.- %   |   Soprador: --.- %", style="Sub.TLabel")
-        self.lbl_atuadores.pack(anchor="w", pady=(6, 0))
+        self.lbl_atuadores.pack(anchor="w")
 
-        # --- CARTÃO 2: VISÃO COMPUTACIONAL ---
-        c_vis = ttk.Frame(grid, style="Card.TFrame", padding=12)
-        c_vis.grid(row=0, column=1, sticky="nsew", padx=(6, 0), pady=(0, 6))
+        # CARTÃO 2: VISÃO COMPUTACIONAL
+        c_vis = ttk.Frame(col_esq, style="Card.TFrame", padding=10)
+        c_vis.grid(row=1, column=0, sticky="nsew", pady=(0, 6))
         ttk.Label(c_vis, text="VISÃO COMPUTACIONAL (OV3660)", style="Titulo.TLabel").pack(anchor="w")
 
         vis_body = tk.Frame(c_vis, bg="#22262e")
-        vis_body.pack(fill="both", expand=True, pady=(8, 0))
+        vis_body.pack(fill="both", expand=True, pady=(4, 0))
 
-        self.swatch_cor = tk.Canvas(vis_body, width=74, height=74, bg="#30363d", highlightthickness=1, highlightbackground="#484f58")
-        self.swatch_cor.pack(side="left", padx=(0, 12))
+        self.swatch_cor = tk.Canvas(vis_body, width=58, height=58, bg="#30363d", highlightthickness=1, highlightbackground="#484f58")
+        self.swatch_cor.pack(side="left", padx=(0, 10))
 
         vis_txt = tk.Frame(vis_body, bg="#22262e")
         vis_txt.pack(side="left", fill="both", expand=True)
@@ -117,40 +140,87 @@ class SupervisorTorrador(tk.Tk):
         self.lbl_cam_ok = ttk.Label(vis_txt, text="Link Câmera: OFF", style="Sub.TLabel")
         self.lbl_cam_ok.pack(anchor="w")
         self.lbl_hsv = ttk.Label(vis_txt, text="H: --.-°  S: -.--  V: -.--", style="Sub.TLabel")
-        self.lbl_hsv.pack(anchor="w", pady=3)
+        self.lbl_hsv.pack(anchor="w", pady=2)
         self.lbl_lab = ttk.Label(vis_txt, text="L*: --.-  a*: --.-  b*: --.-", style="Sub.TLabel")
         self.lbl_lab.pack(anchor="w")
 
-        # --- CARTÃO 3: DETECÇÃO ACÚSTICA (FIRST CRACK) ---
-        c_aud = ttk.Frame(grid, style="Card.TFrame", padding=12)
-        c_aud.grid(row=1, column=0, sticky="nsew", padx=(0, 6), pady=(6, 0))
+        # CARTÃO 3: DETECÇÃO ACÚSTICA
+        c_aud = ttk.Frame(col_esq, style="Card.TFrame", padding=10)
+        c_aud.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
         ttk.Label(c_aud, text="DETECTOR ACÚSTICO (FIRST CRACK)", style="Titulo.TLabel").pack(anchor="w")
 
         self.lbl_armed = ttk.Label(c_aud, text="Status: DESARMADO (armed=0)", style="Sub.TLabel")
-        self.lbl_armed.pack(anchor="w", pady=(8, 4))
+        self.lbl_armed.pack(anchor="w", pady=(2, 2))
 
         self.lbl_snr = ttk.Label(c_aud, text="SNR: 0.00   |   Pops: 0", style="Valor.TLabel")
         self.lbl_snr.pack(anchor="w")
 
-        self.barra_snr = ttk.Progressbar(c_aud, orient="horizontal", length=320, mode="determinate", maximum=10.0)
-        self.barra_snr.pack(anchor="w", pady=(8, 4), fill="x")
+        self.barra_snr = ttk.Progressbar(c_aud, orient="horizontal", length=280, mode="determinate", maximum=10.0)
+        self.barra_snr.pack(anchor="w", pady=4, fill="x")
 
         self.lbl_fc = ttk.Label(c_aud, text="First Crack registrado em: -- s", style="Sub.TLabel")
         self.lbl_fc.pack(anchor="w")
 
-        # --- CARTÃO 4: DESENVOLVIMENTO & EVENTOS ---
-        c_dev = ttk.Frame(grid, style="Card.TFrame", padding=12)
-        c_dev.grid(row=1, column=1, sticky="nsew", padx=(6, 0), pady=(6, 0))
+        # CARTÃO 4: DESENVOLVIMENTO & EVENTOS
+        c_dev = ttk.Frame(col_esq, style="Card.TFrame", padding=10)
+        c_dev.grid(row=3, column=0, sticky="nsew")
         ttk.Label(c_dev, text="DESENVOLVIMENTO & EVENTOS", style="Titulo.TLabel").pack(anchor="w")
 
         self.lbl_dtr = ttk.Label(c_dev, text="DTR: 0.0 %", style="Valor.TLabel")
-        self.lbl_dtr.pack(anchor="w", pady=(6, 0))
+        self.lbl_dtr.pack(anchor="w", pady=(2, 0))
 
         self.lbl_dev_s = ttk.Label(c_dev, text="Tempo de Desenvolvimento: 0.0 s", style="Sub.TLabel")
-        self.lbl_dev_s.pack(anchor="w", pady=3)
+        self.lbl_dev_s.pack(anchor="w")
 
         self.lbl_evento = ttk.Label(c_dev, text="Último Evento: -", style="Sub.TLabel")
-        self.lbl_evento.pack(anchor="w", pady=3)
+        self.lbl_evento.pack(anchor="w")
+
+        # --- COLUNA DIREITA: GRÁFICO EM TEMPO REAL ---
+        c_plot = ttk.Frame(corpo, style="Card.TFrame", padding=8)
+        c_plot.grid(row=0, column=1, sticky="nsew")
+
+        self.fig = Figure(figsize=(6.8, 4.8), dpi=100, facecolor="#22262e")
+        self.ax_temp = self.fig.add_subplot(111)
+        self.ax_temp.set_facecolor("#161b22")
+        self.ax_pct = self.ax_temp.twinx()
+
+        # Estilização dos eixos (tema escuro)
+        self.ax_temp.set_xlabel("Tempo da sessão (s)", color="#c9d1d9", fontsize=9)
+        self.ax_temp.set_ylabel("Temperatura (°C)", color="#ff7b72", fontsize=9)
+        self.ax_pct.set_ylabel("Atuadores (%)", color="#ffa657", fontsize=9)
+
+        self.ax_temp.tick_params(axis="x", colors="#8b949e", labelsize=8)
+        self.ax_temp.tick_params(axis="y", colors="#ff7b72", labelsize=8)
+        self.ax_pct.tick_params(axis="y", colors="#ffa657", labelsize=8)
+
+        for spine in self.ax_temp.spines.values():
+            spine.set_color("#30363d")
+        for spine in self.ax_pct.spines.values():
+            spine.set_color("#30363d")
+
+        self.ax_temp.set_ylim(0, 260)
+        self.ax_pct.set_ylim(-2, 105)
+        self.ax_temp.grid(True, linestyle="--", linewidth=0.5, color="#30363d", alpha=0.8)
+
+        # Linhas iniciais vazias
+        (self.ln_bt,) = self.ax_temp.plot([], [], color="#ff7b72", linewidth=2.0, label="BT (°C)")
+        (self.ln_sp,) = self.ax_temp.plot([], [], color="#58a6ff", linewidth=1.6, linestyle="--", label="SP (°C)")
+        (self.ln_heater,) = self.ax_pct.plot([], [], color="#ffa657", linewidth=1.3, alpha=0.85, label="Resistência (%)")
+        (self.ln_fan,) = self.ax_pct.plot([], [], color="#3fb950", linewidth=1.3, linestyle=":", alpha=0.9, label="Soprador (%)")
+
+        # Legenda unificada dos dois eixos
+        linhas = [self.ln_bt, self.ln_sp, self.ln_heater, self.ln_fan]
+        rotulos = [l.get_label() for l in linhas]
+        leg = self.ax_temp.legend(
+            linhas, rotulos, loc="upper left", frameon=True,
+            facecolor="#22262e", edgecolor="#30363d", fontsize=8
+        )
+        for txt in leg.get_texts():
+            txt.set_color("#c9d1d9")
+
+        self.fig.tight_layout()
+        self.canvas_plot = FigureCanvasTkAgg(self.fig, master=c_plot)
+        self.canvas_plot.get_tk_widget().pack(fill="both", expand=True)
 
         # Barra inferior de comandos rápidos e log de mensagens
         bot = tk.Frame(self, bg="#121417", padx=12, pady=8)
@@ -178,6 +248,32 @@ class SupervisorTorrador(tk.Tk):
         # Mini caixa só para respostas de texto (STATUS, OK, etc.)
         self.txt_msg = tk.Text(self, height=4, bg="#0d1117", fg="#7ee787", font=("Consolas", 9), relief="flat", padx=10, pady=6)
         self.txt_msg.pack(fill="x", padx=12, pady=(0, 10))
+
+    def _limpar_grafico(self):
+        self.t0_ms = None
+        self.hist_t.clear()
+        self.hist_bt.clear()
+        self.hist_sp.clear()
+        self.hist_heater.clear()
+        self.hist_fan.clear()
+        self._atualizar_grafico()
+
+    def _atualizar_grafico(self):
+        self.ln_bt.set_data(self.hist_t, self.hist_bt)
+        self.ln_sp.set_data(self.hist_t, self.hist_sp)
+        self.ln_heater.set_data(self.hist_t, self.hist_heater)
+        self.ln_fan.set_data(self.hist_t, self.hist_fan)
+
+        if self.hist_t:
+            x_max = max(60.0, self.hist_t[-1] + 5.0)
+            self.ax_temp.set_xlim(0.0, x_max)
+            y_max = max(240.0, max(max(self.hist_bt), max(self.hist_sp)) + 15.0)
+            self.ax_temp.set_ylim(0.0, y_max)
+        else:
+            self.ax_temp.set_xlim(0.0, 60.0)
+            self.ax_temp.set_ylim(0.0, 260.0)
+
+        self.canvas_plot.draw_idle()
 
     def _atualizar_portas(self):
         portas = [p.device for p in serial.tools.list_ports.comports()]
@@ -212,6 +308,8 @@ class SupervisorTorrador(tk.Tk):
             caminho_csv = os.path.join(pasta_logs, nome_arquivo)
 
             self.arquivo_csv = open(caminho_csv, "w", encoding="utf-8")
+            self.cabecalho_salvo = False
+            self._limpar_grafico()
             self.rodando = True
             self.btn_conectar.config(text="Desconectar", bg="#da3633")
             self.lbl_arquivo.config(text=f"Gravando: {caminho_csv}", fg="#3fb950")
@@ -225,6 +323,12 @@ class SupervisorTorrador(tk.Tk):
             try:
                 linha = self.ser.readline().decode("utf-8", errors="replace").strip()
                 if linha:
+                    if linha.startswith("H,") or linha.startswith("H;"):
+                        if self.cabecalho_salvo:
+                            self.fila_rx.put(linha)
+                            continue
+                        self.cabecalho_salvo = True
+
                     if self.arquivo_csv:
                         self.arquivo_csv.write(linha + "\n")
                         self.arquivo_csv.flush()
@@ -248,58 +352,85 @@ class SupervisorTorrador(tk.Tk):
         self.txt_msg.see("end")
 
     def _processar_fila(self):
-        while not self.fila_rx.empty():
-            raw = self.fila_rx.get_nowait()
-            if not raw.startswith("D,"):
-                self._log_msg(raw)
-                continue
+        atualizou_plot = False
+        try:
+            while not self.fila_rx.empty():
+                raw = self.fila_rx.get_nowait()
+                if not raw.startswith("D,"):
+                    self._log_msg(raw)
+                    continue
 
-            p = raw.split(",")
-            if len(p) < 25:
-                continue
+                p = raw.split(",")
+                if len(p) < 25:
+                    continue
 
-            _, t_ms, state, bt, sp, ror, heater, fan, \
-            hue, sat, val, L, a, b, cam_ok, \
-            pops, armed, snr, event, drop, \
-            roast_s, dev_s, dtr, fc_s, fault = p[:25]
+                _, t_ms, state, bt, sp, ror, heater, fan, \
+                hue, sat, val, L, a, b, cam_ok, \
+                pops, armed, snr, event, drop, \
+                roast_s, dev_s, dtr, fc_s, fault = p[:25]
 
-            bt_f, sp_f = float(bt), float(sp)
-            erro = sp_f - bt_f if sp_f > 0 else 0.0
+                t_ms_f = float(t_ms)
+                bt_f, sp_f = float(bt), float(sp)
+                heater_f, fan_f = float(heater), float(fan)
+                erro = sp_f - bt_f if sp_f > 0 else 0.0
 
-            self.lbl_estado.config(text=f"ESTADO: {state}")
-            self.lbl_tempo.config(text=f"Torra: {float(roast_s):.1f} s  |  Falha: {fault}")
+                # Atualiza histórico do gráfico
+                if self.t0_ms is None or t_ms_f < self.t0_ms:
+                    self.t0_ms = t_ms_f
+                    self.hist_t.clear()
+                    self.hist_bt.clear()
+                    self.hist_sp.clear()
+                    self.hist_heater.clear()
+                    self.hist_fan.clear()
 
-            self.lbl_bt.config(text=f"BT: {bt_f:.2f} °C")
-            self.lbl_sp_err.config(text=f"SP: {sp_f:.2f} °C   |   Erro: {erro:+.2f} °C")
-            self.lbl_ror.config(text=f"RoR: {float(ror):+.2f} °C/min")
-            self.lbl_atuadores.config(text=f"Resistência: {float(heater):.1f} %   |   Soprador: {float(fan):.1f} %")
+                t_rel = (t_ms_f - self.t0_ms) / 1000.0
+                self.hist_t.append(t_rel)
+                self.hist_bt.append(bt_f)
+                self.hist_sp.append(sp_f)
+                self.hist_heater.append(heater_f)
+                self.hist_fan.append(fan_f)
+                atualizou_plot = True
 
-            cam_ativa = (cam_ok == "1")
-            self.lbl_cam_ok.config(
-                text="Link Câmera: OK (1)" if cam_ativa else "Link Câmera: SEM SINAL (0)",
-                foreground="#3fb950" if cam_ativa else "#f85149"
-            )
-            self.lbl_hsv.config(text=f"H: {float(hue):.1f}°  S: {float(sat):.2f}  V: {float(val):.2f}")
-            self.lbl_lab.config(text=f"L*: {float(L):.1f}  a*: {float(a):+.1f}  b*: {float(b):+.1f}")
-            if cam_ativa:
-                self.swatch_cor.config(bg=hsv_para_hex(hue, sat, val))
+                # Atualiza cartões
+                self.lbl_estado.config(text=f"ESTADO: {state}")
+                self.lbl_tempo.config(text=f"Torra: {float(roast_s):.1f} s  |  Falha: {fault}")
 
-            armado = (armed == "1")
-            snr_f = float(snr)
-            self.lbl_armed.config(
-                text="Status: ARMADO (monitorando estalos)" if armado else "Status: DESARMADO (armed=0)",
-                foreground="#3fb950" if armado else "#8b949e"
-            )
-            self.lbl_snr.config(text=f"SNR: {snr_f:.2f}   |   Pops: {pops}")
-            self.barra_snr["value"] = min(10.0, snr_f)
-            self.lbl_fc.config(text=f"First Crack registrado em: {fc_s} s" if float(fc_s) > 0 else "First Crack registrado em: -- s")
+                self.lbl_bt.config(text=f"BT: {bt_f:.2f} °C")
+                self.lbl_sp_err.config(text=f"SP: {sp_f:.2f} °C   |   Erro: {erro:+.2f} °C")
+                self.lbl_ror.config(text=f"RoR: {float(ror):+.2f} °C/min")
+                self.lbl_atuadores.config(text=f"Resistência: {heater_f:.1f} %   |   Soprador: {fan_f:.1f} %")
 
-            self.lbl_dtr.config(text=f"DTR: {float(dtr)*100.0:.1f} %")
-            self.lbl_dev_s.config(text=f"Tempo de Desenvolvimento: {float(dev_s):.1f} s")
-            if event:
-                self.lbl_evento.config(text=f"Último Evento: {event}")
+                cam_ativa = (cam_ok == "1")
+                self.lbl_cam_ok.config(
+                    text="Link Câmera: OK (1)" if cam_ativa else "Link Câmera: SEM SINAL (0)",
+                    foreground="#3fb950" if cam_ativa else "#f85149"
+                )
+                self.lbl_hsv.config(text=f"H: {float(hue):.1f}°  S: {float(sat):.2f}  V: {float(val):.2f}")
+                self.lbl_lab.config(text=f"L*: {float(L):.1f}  a*: {float(a):+.1f}  b*: {float(b):+.1f}")
+                if cam_ativa:
+                    self.swatch_cor.config(bg=hsv_para_hex(hue, sat, val))
 
-        self.after(100, self._processar_fila)
+                armado = (armed == "1")
+                snr_f = float(snr)
+                self.lbl_armed.config(
+                    text="Status: ARMADO (monitorando estalos)" if armado else "Status: DESARMADO (armed=0)",
+                    foreground="#3fb950" if armado else "#8b949e"
+                )
+                self.lbl_snr.config(text=f"SNR: {snr_f:.2f}   |   Pops: {pops}")
+                self.barra_snr["value"] = min(10.0, snr_f)
+                self.lbl_fc.config(text=f"First Crack registrado em: {fc_s} s" if float(fc_s) > 0 else "First Crack registrado em: -- s")
+
+                self.lbl_dtr.config(text=f"DTR: {float(dtr)*100.0:.1f} %")
+                self.lbl_dev_s.config(text=f"Tempo de Desenvolvimento: {float(dev_s):.1f} s")
+                if event:
+                    self.lbl_evento.config(text=f"Último Evento: {event}")
+
+            if atualizou_plot:
+                self._atualizar_grafico()
+        except Exception as e:
+            self._log_msg(f"[WARN] Linha ignorada: {e}")
+        finally:
+            self.after(100, self._processar_fila)
 
 
 if __name__ == "__main__":
