@@ -1,5 +1,7 @@
 // Testes do FFT e do detector de first crack com áudio sintético:
 // ruído grave do soprador + zumbido de 120 Hz + estalos (senoide amortecida em 3,5 kHz).
+// Mesma configuração do firmware: fs ≈ 86,8 kHz (taxa real do I2S-ADC) e n = 512.
+// O detector ignora os primeiros ~1,5 s (aquecimento do piso de ruído).
 #include <unity.h>
 
 #include <cmath>
@@ -14,7 +16,20 @@ void setUp() {}
 void tearDown() {}
 
 static const float kPi = 3.14159265f;
-static const float kFs = 16000.0f;
+static const float kFs = 86823.0f;
+static const size_t kN = 512;  // cfg::kAudioBlock
+
+static CrackDetectorConfig firmwareConfig() {
+  CrackDetectorConfig c;
+  c.fs_hz = kFs;
+  c.n = kN;
+  // O limiar de campo vem da Fase 2 (CRACK;thr;b/l + SAVE). Com este ruído sintético a
+  // ~87 kHz, limiares abaixo de ~4 já geram falsos positivos (1,8 -> ~20 estalos em 10 s
+  // só de soprador), por isso o teste fixa 5,0.
+  c.threshold = 5.0f;
+  c.band_over_low = 1.70f;
+  return c;
+}
 
 struct Lcg {
   uint32_t s = 12345;
@@ -83,32 +98,32 @@ void test_hann_window_shape() {
 }
 
 void test_no_pops_in_fan_noise() {
-  CrackDetector det;
+  CrackDetector det(firmwareConfig());
   auto x = fanNoise(static_cast<size_t>(10 * kFs));
   TEST_ASSERT_EQUAL(0, countPops(det, x));
 }
 
 void test_detects_each_crack() {
-  CrackDetector det;
-  auto x = fanNoise(static_cast<size_t>(10 * kFs), 7);
-  const float times[] = {1.3f, 2.0f, 3.7f, 5.1f, 5.9f, 8.4f};
+  CrackDetector det(firmwareConfig());
+  auto x = fanNoise(static_cast<size_t>(11 * kFs), 7);
+  const float times[] = {2.3f, 3.0f, 4.7f, 6.1f, 6.9f, 9.4f};
   for (float t : times) addBurst(x, t, 3500.0f, 0.8f, 0.001f);  // pico abaixo do RMS do soprador
   TEST_ASSERT_EQUAL(6, countPops(det, x));
 }
 
 void test_ignores_low_frequency_thumps() {
-  CrackDetector det;
+  CrackDetector det(firmwareConfig());
   auto x = fanNoise(static_cast<size_t>(6 * kFs), 3);
-  addBurst(x, 1.5f, 150.0f, 2.0f, 0.02f);  // batida de grão na parede / vibração do motor
-  addBurst(x, 3.5f, 300.0f, 2.0f, 0.02f);
+  addBurst(x, 2.5f, 150.0f, 2.0f, 0.02f);  // batida de grão na parede / vibração do motor
+  addBurst(x, 4.5f, 300.0f, 2.0f, 0.02f);
   TEST_ASSERT_EQUAL(0, countPops(det, x));
 }
 
 void test_refractory_merges_one_crack_split_across_blocks() {
-  CrackDetector det;
+  CrackDetector det(firmwareConfig());
   auto x = fanNoise(static_cast<size_t>(4 * kFs), 9);
-  // Estalo bem na fronteira entre dois blocos de 512 amostras.
-  const float boundary = 512.0f * 60.0f / kFs;
+  // Estalo bem na fronteira entre dois blocos de 512 amostras (após o aquecimento).
+  const float boundary = static_cast<float>(kN) * 400.0f / kFs;
   addBurst(x, boundary - 0.0005f, 3500.0f, 0.8f, 0.002f);
   TEST_ASSERT_EQUAL(1, countPops(det, x));
 }

@@ -5,8 +5,9 @@
 #include "pid.h"
 
 struct Settings {
-  // Ganhos iniciais: SIMC para o modelo de referência K=2,6 °C/%, tau=90 s, theta=8 s
-  // (mesmo da simulação). Substituir pelos valores da Fase 1.
+  // Padrões de fábrica (usados só se a NVS estiver vazia ou com versão antiga).
+  // Ganhos e modelo vêm da identificação da Fase 1 (K=2,89 °C/%, tau=78,9 s, theta=5,1 s).
+  // Os testes nativos ainda usam o modelo de referência K=2,6 / tau=90 / theta=8.
   roaster::PidGains gains{1.6913f, 0.02621f, 0.0f};
   roaster::FopdtModel model{2.8927f, 78.93f, 5.13f, 24.0f};  // K = 0 desliga o feedforward
   float crack_threshold = 1.8f;

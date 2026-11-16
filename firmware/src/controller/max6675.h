@@ -7,7 +7,7 @@ class Max6675 {
   Max6675(uint8_t sck, uint8_t cs, uint8_t so) : sck_(sck), cs_(cs), so_(so) {}
   void begin();
 
-  // false = amostra inválida ou rejeitada (ruído, salto implausível).
+  // false = leitura inválida (termopar aberto ou palavra corrompida).
   // open_circuit só vira true com D2 confirmado em 2 leituras seguidas.
   bool read(float& temp_c, bool& open_circuit);
 

@@ -21,7 +21,7 @@ struct Harness {
   FsmOutputs tick() {
     in.t_s = t;
     out = fsm.step(in);
-    in = FsmInputs{0.0f, in.bt_c, in.pops_in_window, in.color_valid, in.hue_deg, in.fault};
+    in = FsmInputs{0.0f, in.bt_c, in.pops_in_window, in.color_valid, in.hue_deg, in.fault, in.l_star};
     t += 1.0f;
     return out;
   }
@@ -51,7 +51,7 @@ void test_full_roast_with_acoustic_first_crack() {
   o = h.tick();
   TEST_ASSERT_TRUE(o.state == State::Drying);
   TEST_ASSERT_TRUE(o.event == RoastEvent::Charge);
-  TEST_ASSERT_EQUAL_FLOAT(95.0f, o.sp_c);  // SP(0) do MTMT
+  TEST_ASSERT_EQUAL_FLOAT(profile_mtmt().points[0].bt_c, o.sp_c);  // SP(0) do MTMT
   const float t_charge = h.t - 1.0f;
 
   for (int i = 0; i < 100; ++i) h.tick();
@@ -66,17 +66,17 @@ void test_full_roast_with_acoustic_first_crack() {
   TEST_ASSERT_TRUE(o.state == State::Maillard);
   TEST_ASSERT_FALSE(o.crack_armed);
 
-  // Avança até t_roast = 480 s e sobe a BT acima de 190 °C: FC homologado.
+  // Avança até t_roast = 480 s e sobe a BT acima de fc_arm_temp_c (190 °C): FC homologado.
   while (h.t - t_charge < 480.0f) {
     h.in.pops_in_window = 0;
     h.tick();
   }
   h.in.bt_c = 196.0f;
-  h.in.pops_in_window = 2;
+  h.in.pops_in_window = 1;
   o = h.tick();
   TEST_ASSERT_TRUE(o.crack_armed);
-  TEST_ASSERT_TRUE(o.state == State::Maillard);  // 2 < 3 estalos
-  h.in.pops_in_window = 3;
+  TEST_ASSERT_TRUE(o.state == State::Maillard);  // 1 < fc_min_pops (2)
+  h.in.pops_in_window = 2;
   o = h.tick();
   TEST_ASSERT_TRUE(o.event == RoastEvent::FirstCrack);
   TEST_ASSERT_TRUE(o.state == State::Development);
@@ -136,6 +136,7 @@ void test_fallback_first_crack_by_temperature() {
 void test_drop_by_color_and_max_temp() {
   Harness h;
   Profile p = profile_mtmt();
+  p.drop_l_star = 0.0f;  // L* desativado: o matiz vira o critério (fallback)
   p.drop_hue_deg = 20.0f;
   h.fsm.setProfile(p);
   h.in.cmd_start = true;
@@ -145,13 +146,21 @@ void test_drop_by_color_and_max_temp() {
   h.in.bt_c = 185.0f;
   for (int i = 0; i < 400; ++i) h.tick();  // -> Maillard, FC só aos ~400 s
   h.in.bt_c = 200.0f;
-  h.in.pops_in_window = 3;
+  h.in.pops_in_window = 4;
   h.tick();  // -> Development
+  TEST_ASSERT_TRUE(h.fsm.state() == State::Development);
   h.in.pops_in_window = 0;
   h.in.color_valid = true;
   h.in.hue_deg = 19.0f;
   FsmOutputs o = h.tick();
+  TEST_ASSERT_TRUE(o.state == State::Development);  // precisa de drop_color_hold_s no alvo
+  int ticks = 1;
+  while (h.fsm.state() == State::Development && ticks < 20) {
+    o = h.tick();
+    ticks++;
+  }
   TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
+  TEST_ASSERT_TRUE(ticks >= 5 && ticks <= 6);
 
   Harness h2;
   h2.in.cmd_start = true;
@@ -161,11 +170,46 @@ void test_drop_by_color_and_max_temp() {
   h2.in.bt_c = 185.0f;
   for (int i = 0; i < 400; ++i) h2.tick();
   h2.in.bt_c = 200.0f;
-  h2.in.pops_in_window = 3;
+  h2.in.pops_in_window = 4;
   h2.tick();
   h2.in.bt_c = 223.0f;
   o = h2.tick();
   TEST_ASSERT_TRUE(o.drop_reason == DropReason::MaxTemp);
+}
+
+// Corte pelo L* (critério principal do MTMT): a câmera precisa entregar l_star.
+void test_drop_by_l_star_with_decay() {
+  Harness h;
+  h.in.cmd_start = true;
+  h.tick();
+  h.in.cmd_charge = true;
+  h.tick();
+  h.in.bt_c = 185.0f;
+  for (int i = 0; i < 400; ++i) h.tick();
+  h.in.bt_c = 200.0f;
+  h.in.pops_in_window = 4;
+  h.tick();
+  TEST_ASSERT_TRUE(h.fsm.state() == State::Development);
+  h.in.pops_in_window = 0;
+  h.in.color_valid = true;
+  h.in.hue_deg = 5.0f;   // matiz é ignorado quando drop_l_star > 0
+  h.in.l_star = 60.0f;   // acima do alvo (52,5): não corta
+  for (int i = 0; i < 10; ++i) TEST_ASSERT_TRUE(h.tick().state == State::Development);
+  // 3 s no alvo, 1 s fora (decai 1 s), depois no alvo até completar 5 s.
+  h.in.l_star = 52.0f;
+  for (int i = 0; i < 3; ++i) h.tick();
+  h.in.l_star = 54.0f;
+  FsmOutputs o = h.tick();
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 2.0f, o.color_hold_s);
+  h.in.l_star = 52.0f;
+  int ticks = 0;
+  while (h.fsm.state() == State::Development && ticks < 20) {
+    o = h.tick();
+    ticks++;
+  }
+  TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
+  TEST_ASSERT_EQUAL(3, ticks);
+  // Sem l_star (0 = câmera não enviou), o L* nunca é considerado no alvo.
 }
 
 void test_fault_from_any_state_and_reset() {
@@ -221,6 +265,7 @@ int main(int, char**) {
   RUN_TEST(test_full_roast_with_acoustic_first_crack);
   RUN_TEST(test_fallback_first_crack_by_temperature);
   RUN_TEST(test_drop_by_color_and_max_temp);
+  RUN_TEST(test_drop_by_l_star_with_decay);
   RUN_TEST(test_fault_from_any_state_and_reset);
   RUN_TEST(test_step_test_manual_and_abort);
   RUN_TEST(test_invalid_profile_does_not_start);

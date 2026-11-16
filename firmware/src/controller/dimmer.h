@@ -10,6 +10,9 @@
 
 namespace dimmer {
 
+// Teto operacional de potência [%]. O PID usa o mesmo valor como out_max.
+constexpr float kMaxPowerPct = 99.0f;
+
 void begin(uint8_t zc_pin, uint8_t gate_pin, float mains_hz);
 
 // Potência de 0 a 100 % (linear em potência, ver phase_angle.h).

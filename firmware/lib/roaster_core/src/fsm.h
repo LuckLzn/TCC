@@ -1,7 +1,7 @@
 // Máquina de Estados Finitos do torrador (RF-06, seção 3.5.3).
 //
 //  IDLE --START--> PREHEAT --CHARGE--> DRYING --BT>=dry_end--> MAILLARD
-//  MAILLARD --(armado BT>=fc_arm_temp_c [195 °C] e >=fc_min_pops [4] estalos em fc_window_s [10 s])
+//  MAILLARD --(armado BT>=fc_arm_temp_c [190 °C] e >=fc_min_pops [2] estalos em fc_window_s [20 s])
 //             ou BT>=fallback ou fim da curva--> DEVELOPMENT
 //  DEVELOPMENT --DTR alvo | cor alvo (L*, ou matiz se L* desativado, por drop_color_hold_s)
 //                | BT máx | DROP--> COOLING
@@ -95,8 +95,10 @@ struct FsmOutputs {
 };
 
 struct FsmConfig {
-  size_t fc_min_pops = 4;          // estalos (já armado) para homologar o FC
-  float fc_window_s = 10.0f;
+  // Ajuste da torra de 15/11/2026 (lote de 30 g): o início do FC tem estalos espaçados
+  // de 5 a 17 s, então 2 estalos numa janela de 20 s homologam o evento sem perder a contagem.
+  size_t fc_min_pops = 2;          // estalos (já armado) para homologar o FC
+  float fc_window_s = 20.0f;
   float cool_end_c = 50.0f;
   float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
 };

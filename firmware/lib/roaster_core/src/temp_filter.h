@@ -1,3 +1,11 @@
+// Filtro da BT (MAX6675) aplicado antes de RoR, segurança e PID:
+//  1) faixa física [min_c, max_c];
+//  2) rejeição de outliers: desvio > max_dev_c da mediana das últimas 5 leituras;
+//     após accept_after rejeições seguidas o valor é aceito (degrau real) e o histórico recomeça;
+//  3) mediana de 5;
+//  4) limitador de inclinação (+2,5 / -3,5 °C por amostra).
+// A cada amostra rejeitada o last_tc_ok_ms não avança: o TC_STALE precisa de folga
+// maior que accept_after * Ts (ver controlTask).
 #pragma once
 #include <cmath>
 #include <cstddef>
@@ -6,7 +14,7 @@
 struct TempFilterConfig {
   float min_c = -10.0f, max_c = 300.0f;  // fora da faixa física = inválida
   float max_dev_c = 12.0f;               // desvio máx. da mediana recente
-  uint8_t accept_after = 4;              // 4 rejeições seguidas (1 s a 4 Hz) = degrau real
+  uint8_t accept_after = 4;              // 4 rejeições seguidas (4 s a 1 Hz) = degrau real
 };
 
 class TempFilter {
@@ -38,7 +46,7 @@ class TempFilter {
 
     float candidate = median();
 
-    // Limitador de taxa física (slew-rate) baseado na dinâmica real de 30 g
+    // Limitador de taxa física (slew-rate), por amostra (Ts = 1 s), da dinâmica medida do lote
     if (has_last_) {
       constexpr float kMaxRisePerSec = 2.5f;  // °C/s em aquecimento
       constexpr float kMaxDropPerSec = 3.5f;  // °C/s na carga (CHARGE) e resfriamento (COOLING)

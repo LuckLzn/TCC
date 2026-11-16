@@ -20,7 +20,7 @@ constexpr uint8_t kMic = 36;
 // Comando PWM do motor da ventoinha (via driver TIL111 + IRLZ44N)
 constexpr uint8_t kFanCmd = 32;
 
-// UART2 <- placa da câmera (ESP32-S + OV3660). Só RX é necessário.
+// UART2 <-> placa da câmera (ESP32-S + OV3660). RX: linhas $CAM; TX: comandos CAM:...
 constexpr uint8_t kCamRx = 16;
 constexpr uint8_t kCamTx = 17;
 
@@ -46,9 +46,12 @@ constexpr uint32_t kFanPwmHz = 500;
 constexpr uint8_t kFanPwmBits = 10;
 constexpr uint8_t kFanLedcChannel = 0;
 
-// Áudio (RF-04): Nyquist exige fs >= 2 * 5 kHz; 16 kHz dá folga para o filtro anti-aliasing.
+// Áudio (RF-04): taxa PEDIDA ao I2S-ADC. No modo ADC interno a taxa real difere da
+// configurada; com 87500 a taxa medida (STATUS -> fs_medida) fica em ~86,8 kHz, e o
+// AudioTask sincroniza o detector com a taxa medida. Nyquist exige só fs >= 10 kHz
+// para a banda de 2-5 kHz: a sobreamostragem é folga, não requisito.
 constexpr uint32_t kAudioFs = 87500;
-constexpr uint32_t kAudioBlock = 512;  // 32 ms por bloco
+constexpr uint32_t kAudioBlock = 512;  // ~5,9 ms por bloco a ~87 kHz (n da FFT = 512, ~170 Hz/bin)
 
 // Câmera: amostra considerada velha após este tempo
 constexpr uint32_t kCamStaleMs = 3000;
@@ -59,8 +62,10 @@ constexpr int kCoreControl = 1;
 constexpr int kCoreDsp = 0;
 constexpr uint32_t kWatchdogS = 5;
 
+// Soprador mínimo para energizar a resistência. É o MESMO limiar do monitor de
+// segurança (FAN_LOW) — o controlTask copia este valor para o SafetyConfig.
 constexpr float kMinSafeFanPct = 35.0f;
-constexpr uint32_t kFanSpinUpMs = 2000;
+constexpr uint32_t kFanSpinUpMs = 2000;  // pré-ventilação antes de liberar a resistência
 }  // namespace cfg
 
     

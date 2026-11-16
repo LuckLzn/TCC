@@ -1,0 +1,272 @@
+diff --git a/docs/arquitetura.md b/docs/arquitetura.md
+index ae35505..61f3af5 100644
+--- a/docs/arquitetura.md
++++ b/docs/arquitetura.md
+@@ -87,7 +87,7 @@ stateDiagram-v2
+   IDLE --> PREHEAT: START
+   PREHEAT --> DRYING: CHARGE (grãos na câmara)
+   DRYING --> MAILLARD: BT ≥ dry_end (160 °C)
+-  MAILLARD --> DEVELOPMENT: armado (BT ≥ 195 °C, latch) e ≥ 4 estalos em 10 s
++  MAILLARD --> DEVELOPMENT: armado (BT ≥ 190 °C, latch) e ≥ 2 estalos em 20 s
+   MAILLARD --> DEVELOPMENT: fallback (BT ≥ 212 °C ou fim da curva)
+   DEVELOPMENT --> COOLING: DTR alvo / cor alvo (L* ou matiz) / BT máx / DROP
+   COOLING --> DONE: BT < 50 °C
+@@ -108,7 +108,7 @@ stateDiagram-v2
+ - `START` só é aceito em `IDLE`/`DONE`; no meio da torra ele é ignorado (não troca o perfil nem
+   zera o RoR). Perfil desconhecido é recusado com aviso na serial.
+ - O arme do detector acústico é **travado** (latch) na `MAILLARD`: oscilações de ±1 °C em torno de
+-  195 °C não zeram a contagem. Estalos recebidos antes do arme são descartados.
++  190 °C não zeram a contagem. Estalos recebidos antes do arme são descartados.
+ 
+ ### Por que re-ancorar o SP no first crack
+ 
+@@ -136,10 +136,10 @@ Avaliados a cada segundo, nesta ordem de prioridade:
+ | Perfil | Curva até o FC | Carga | RoR dev. | DTR | Corte por cor | BT máx |
+ |---|---|---|---|---|---|---|
+ | HTST | 110 → 210 °C em 420 s | 170 °C | 8 °C/min | 0,16 | — | 222 °C |
+-| MTMT | 110 → 208 °C em 600 s | 155 °C | 6 °C/min | 0,20 | L\* ≤ 53 por 5 s | 222 °C |
++| MTMT | 110 → 208 °C em 600 s | 155 °C | 6 °C/min | 0,20 | L\* ≤ 52,5 por 5 s | 222 °C |
+ | LTLT | 85 → 206 °C em 900 s | 140 °C | 4 °C/min | 0,22 | — | 220 °C |
+ 
+-Comuns: soprador 85 % na torra e 100 % no resfriamento, fim da secagem 160 °C, arme do FC 195 °C,
++Comuns: soprador 85 % na torra e 100 % no resfriamento, fim da secagem 160 °C, arme do FC 190 °C,
+ fallback do FC 212 °C.
+ 
+ ## Segurança (RNF-03)
+@@ -169,7 +169,10 @@ zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
+ - Piso de ruído: média dos primeiros quadros (≥ 1,5 s) e depois média móvel exponencial
+   (`noise_alpha` = 0,05 por quadro); com energia alta contínua ele adapta 20× mais devagar.
+ - O detector só roda em `DRYING`/`MAILLARD`/`DEVELOPMENT` e é reiniciado a cada torra. A FSM só
+-  aceita estalos depois do arme (BT ≥ 195 °C) e exige ≥ 4 em 10 s.
++  aceita estalos depois do arme (BT ≥ 190 °C) e exige ≥ 2 em 20 s (`FsmConfig`). Valores ajustados
++  pela torra de 15/11/2026: no início do FC de um lote de 30 g os estalos vêm espaçados de 5 a 17 s, e
++  o arme 5 °C mais baixo absorve o desvio de posicionamento do termopar. Com só 2 estalos, um falso
++  positivo pesa mais: o `threshold` do detector precisa manter `pops = 0` antes do arme.
+ - Parâmetros em campo: `CRACK;<threshold>;<band_over_low>` e `SAVE`. Mudar o `CRACK` durante a
+   torra reinicia o piso de ruído (≈ 1,5 s sem detecção).
+ - A coluna `snr` do log traz o **pico** da relação banda/piso no último segundo, comparável ao
+diff --git a/docs/procedimentos.md b/docs/procedimentos.md
+index 74b7574..e290c88 100644
+--- a/docs/procedimentos.md
++++ b/docs/procedimentos.md
+@@ -97,7 +97,8 @@ se houver oscilação (reduzir Kp) ou atraso persistente (aumentar Ki, conferir
+ ### Acústica (first crack)
+ 1. Faça uma torra acompanhada pelo operador (`START;MTMT`) e observe as colunas `snr` e `pops`.
+ 2. Durante o FC real, `snr` (pico do último segundo) deve passar com folga do `threshold` em uso.
+-   Antes do arme (195 °C), só com o soprador, `snr` deve ficar abaixo dele.
++   Antes do arme (190 °C), só com o soprador, `snr` deve ficar abaixo dele. Como bastam 2 estalos
++   em 20 s para homologar o FC, qualquer `pops > 0` antes do arme é sinal de limiar baixo demais.
+ 3. Ajuste com `CRACK;<threshold>;<band_over_low>` e `SAVE`:
+    - falsos positivos (pops sem estalo) → aumente `threshold`;
+    - estalos perdidos → diminua `threshold` e confira o ganho do pré-amplificador.
+@@ -168,7 +169,7 @@ Para experimentar o fluxo antes de ter dados reais:
+ | Resistência em 0 % com o PID pedindo potência | intertravamento: soprador < 35 % ou nos 2 s de pré-ventilação |
+ | Resistência sempre em 99 % ou 0 % | ganhos/modelo absurdos: `STATUS`, conferir `MODEL` e `GAINS` |
+ | `camera ok=0` | fios TX/RX invertidos, GND não comum, câmera sem 5 V, ou `valid_frac` < 0,2 (ROI estourada/escura) |
+-| MTMT nunca corta por cor | `cam_ok=0` na DEVELOPMENT, L\* acima de 53 ou firmware antigo sem o L\* ligado à FSM |
++| MTMT nunca corta por cor | `cam_ok=0` na DEVELOPMENT, L\* acima de 52,5 ou firmware antigo sem o L\* ligado à FSM |
+ | `fs_medida` muito diferente de ~86 800 Hz | peculiaridade do I2S-ADC; anote e confira `kAudioFs` |
+-| Muitos `pops` antes de 195 °C | limiar baixo ou ganho do microfone alto demais |
++| Muitos `pops` antes de 190 °C, ou FC homologado cedo demais | limiar baixo ou ganho do microfone alto demais |
+ | Perfil editado sem efeito | faltou `python tools/gen_profiles.py` e regravar o controlador |
+diff --git a/docs/rastreabilidade.md b/docs/rastreabilidade.md
+index 833ecbd..9476808 100644
+--- a/docs/rastreabilidade.md
++++ b/docs/rastreabilidade.md
+@@ -45,10 +45,10 @@ Pontos para ajustar no TCC 2, sem mudar o escopo:
+    borossilicato.
+ 6. **RF-05**: pede LAB e HSV. O firmware entrega os dois (H, S, V, L*, a*, b*).
+ 7. **Homologação do first crack** (seção 3.5.3): o texto do TCC 1 fala em armar a 190 °C e exigir
+-   3 estalos em 10 s; após os ensaios o firmware arma a **195 °C** (com *latch*) e exige **4 estalos
+-   em 10 s**. Atualizar a seção 3.5.3. Também há um *fallback* por temperatura (212 °C) ou fim da
++   3 estalos em 10 s; após os ensaios (torra de 15/11/2026) o firmware arma a **190 °C** (com *latch*)
++   e exige **2 estalos em 20 s**, porque no início do FC os estalos vêm espaçados de 5 a 17 s. Atualizar a seção 3.5.3. Também há um *fallback* por temperatura (212 °C) ou fim da
+    curva, e ele é contado como falha de detecção na métrica c).
+-8. **Corte por cor**: o critério principal passou a ser o **L\*** (MTMT: L\* ≤ 53 por 5 s acumulados),
++8. **Corte por cor**: o critério principal passou a ser o **L\*** (MTMT: L\* ≤ 52,5 por 5 s acumulados),
+    com o matiz só como alternativa. Descrever o tempo de permanência e o decaimento no TCC 2.
+ 9. **Aquisição de áudio**: a taxa efetiva do I2S-ADC é ~86,8 kHz (não 16 kHz) e a FFT usa 512 pontos
+    (~170 Hz/bin). Atualizar a seção do detector e justificar a escolha da taxa.
+diff --git a/firmware/lib/roaster_core/src/crack_detector.h b/firmware/lib/roaster_core/src/crack_detector.h
+index a084793..9562fa7 100644
+--- a/firmware/lib/roaster_core/src/crack_detector.h
++++ b/firmware/lib/roaster_core/src/crack_detector.h
+@@ -11,8 +11,8 @@
+ //      um tranco do motor eleva sobretudo os graves; o estalo eleva os agudos.
+ // Um período refratário evita contar o mesmo estalo duas vezes.
+ //
+-// A homologação do evento "first crack" (>= FsmConfig::fc_min_pops [4] estalos em
+-// fc_window_s [10 s], com o detector armado) usa PopWindow + RoastFsm.
++// A homologação do evento "first crack" (>= FsmConfig::fc_min_pops [2] estalos em
++// fc_window_s [20 s], com o detector armado) usa PopWindow + RoastFsm.
+ // No firmware, main.cpp configura n = cfg::kAudioBlock (512) e fs = taxa medida.
+ #pragma once
+ #include <cstddef>
+diff --git a/firmware/lib/roaster_core/src/default_profiles.h b/firmware/lib/roaster_core/src/default_profiles.h
+index 0d375dd..a3d6245 100644
+--- a/firmware/lib/roaster_core/src/default_profiles.h
++++ b/firmware/lib/roaster_core/src/default_profiles.h
+@@ -21,7 +21,7 @@ inline Profile profile_htst() {
+   p.fan_roast_pct = 85.000f;
+   p.fan_cool_pct = 100.000f;
+   p.dry_end_temp_c = 160.000f;
+-  p.fc_arm_temp_c = 195.000f;
++  p.fc_arm_temp_c = 190.000f;
+   p.fc_fallback_temp_c = 212.000f;
+   p.dev_ror_c_per_min = 8.000f;
+   p.dtr_target = 0.160f;
+@@ -41,11 +41,11 @@ inline Profile profile_mtmt() {
+   p.fan_roast_pct = 85.000f;
+   p.fan_cool_pct = 100.000f;
+   p.dry_end_temp_c = 160.000f;
+-  p.fc_arm_temp_c = 195.000f;
++  p.fc_arm_temp_c = 190.000f;
+   p.fc_fallback_temp_c = 212.000f;
+   p.dev_ror_c_per_min = 6.000f;
+   p.dtr_target = 0.200f;
+-  p.drop_l_star = 53.000f;
++  p.drop_l_star = 52.500f;
+   p.drop_hue_deg = 0.000f;
+   p.drop_color_hold_s = 5.000f;
+   p.drop_max_bt_c = 222.000f;
+@@ -61,7 +61,7 @@ inline Profile profile_ltlt() {
+   p.fan_roast_pct = 85.000f;
+   p.fan_cool_pct = 100.000f;
+   p.dry_end_temp_c = 160.000f;
+-  p.fc_arm_temp_c = 195.000f;
++  p.fc_arm_temp_c = 190.000f;
+   p.fc_fallback_temp_c = 212.000f;
+   p.dev_ror_c_per_min = 4.000f;
+   p.dtr_target = 0.220f;
+diff --git a/firmware/lib/roaster_core/src/fsm.h b/firmware/lib/roaster_core/src/fsm.h
+index 700cea3..1a1d95c 100644
+--- a/firmware/lib/roaster_core/src/fsm.h
++++ b/firmware/lib/roaster_core/src/fsm.h
+@@ -1,7 +1,7 @@
+ // Máquina de Estados Finitos do torrador (RF-06, seção 3.5.3).
+ //
+ //  IDLE --START--> PREHEAT --CHARGE--> DRYING --BT>=dry_end--> MAILLARD
+-//  MAILLARD --(armado BT>=fc_arm_temp_c [195 °C] e >=fc_min_pops [4] estalos em fc_window_s [10 s])
++//  MAILLARD --(armado BT>=fc_arm_temp_c [190 °C] e >=fc_min_pops [2] estalos em fc_window_s [20 s])
+ //             ou BT>=fallback ou fim da curva--> DEVELOPMENT
+ //  DEVELOPMENT --DTR alvo | cor alvo (L*, ou matiz se L* desativado, por drop_color_hold_s)
+ //                | BT máx | DROP--> COOLING
+@@ -95,8 +95,10 @@ struct FsmOutputs {
+ };
+ 
+ struct FsmConfig {
+-  size_t fc_min_pops = 4;          // estalos (já armado) para homologar o FC
+-  float fc_window_s = 10.0f;
++  // Ajuste da torra de 15/11/2026 (lote de 30 g): o início do FC tem estalos espaçados
++  // de 5 a 17 s, então 2 estalos numa janela de 20 s homologam o evento sem perder a contagem.
++  size_t fc_min_pops = 2;          // estalos (já armado) para homologar o FC
++  float fc_window_s = 20.0f;
+   float cool_end_c = 50.0f;
+   float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
+ };
+diff --git a/firmware/lib/roaster_core/src/profile.h b/firmware/lib/roaster_core/src/profile.h
+index b68cc6f..14f0e2b 100644
+--- a/firmware/lib/roaster_core/src/profile.h
++++ b/firmware/lib/roaster_core/src/profile.h
+@@ -21,7 +21,7 @@ struct Profile {
+   float fan_roast_pct = 85.0f;     // PWM do soprador durante a torra
+   float fan_cool_pct = 100.0f;     // PWM do soprador no resfriamento
+   float dry_end_temp_c = 160.0f;   // marco fim da secagem / início Maillard (só registro)
+-  float fc_arm_temp_c = 195.0f;    // arma o detector acústico (trava até sair da MAILLARD)
++  float fc_arm_temp_c = 190.0f;    // arma o detector acústico (trava até sair da MAILLARD)
+   float fc_fallback_temp_c = 212.0f;  // FC marcado por temperatura se não houver detecção
+   float dev_ror_c_per_min = 6.0f;  // RoR alvo após o FC (SP re-ancorado na BT do FC)
+   float dtr_target = 0.20f;        // razão de desenvolvimento alvo (0..1)
+diff --git a/firmware/test/test_closed_loop/test_main.cpp b/firmware/test/test_closed_loop/test_main.cpp
+index aaae9f2..7b2132f 100644
+--- a/firmware/test/test_closed_loop/test_main.cpp
++++ b/firmware/test/test_closed_loop/test_main.cpp
+@@ -77,7 +77,8 @@ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau
+     FsmInputs in;
+     in.t_s = static_cast<float>(t);
+     in.bt_c = bt;
+-    in.pops_in_window = pops.countSince(static_cast<uint32_t>(t) * 1000u, 10000u);
++    in.pops_in_window = pops.countSince(static_cast<uint32_t>(t) * 1000u,
++                                       static_cast<uint32_t>(fsm.config().fc_window_s * 1000.0f));
+     in.cmd_start = (t == 0);
+     // Operador carrega os grãos quando a câmara está pré-aquecida.
+     if (fsm.state() == State::Preheat && bt >= profile.charge_temp_c - 3.0f) in.cmd_charge = true;
+diff --git a/firmware/test/test_fsm/test_main.cpp b/firmware/test/test_fsm/test_main.cpp
+index f2a9ecf..1c3c8b4 100644
+--- a/firmware/test/test_fsm/test_main.cpp
++++ b/firmware/test/test_fsm/test_main.cpp
+@@ -66,17 +66,17 @@ void test_full_roast_with_acoustic_first_crack() {
+   TEST_ASSERT_TRUE(o.state == State::Maillard);
+   TEST_ASSERT_FALSE(o.crack_armed);
+ 
+-  // Avança até t_roast = 480 s e sobe a BT acima de fc_arm_temp_c (195 °C): FC homologado.
++  // Avança até t_roast = 480 s e sobe a BT acima de fc_arm_temp_c (190 °C): FC homologado.
+   while (h.t - t_charge < 480.0f) {
+     h.in.pops_in_window = 0;
+     h.tick();
+   }
+   h.in.bt_c = 196.0f;
+-  h.in.pops_in_window = 3;
++  h.in.pops_in_window = 1;
+   o = h.tick();
+   TEST_ASSERT_TRUE(o.crack_armed);
+-  TEST_ASSERT_TRUE(o.state == State::Maillard);  // 3 < fc_min_pops (4)
+-  h.in.pops_in_window = 4;
++  TEST_ASSERT_TRUE(o.state == State::Maillard);  // 1 < fc_min_pops (2)
++  h.in.pops_in_window = 2;
+   o = h.tick();
+   TEST_ASSERT_TRUE(o.event == RoastEvent::FirstCrack);
+   TEST_ASSERT_TRUE(o.state == State::Development);
+@@ -193,7 +193,7 @@ void test_drop_by_l_star_with_decay() {
+   h.in.pops_in_window = 0;
+   h.in.color_valid = true;
+   h.in.hue_deg = 5.0f;   // matiz é ignorado quando drop_l_star > 0
+-  h.in.l_star = 60.0f;   // acima do alvo (53): não corta
++  h.in.l_star = 60.0f;   // acima do alvo (52,5): não corta
+   for (int i = 0; i < 10; ++i) TEST_ASSERT_TRUE(h.tick().state == State::Development);
+   // 3 s no alvo, 1 s fora (decai 1 s), depois no alvo até completar 5 s.
+   h.in.l_star = 52.0f;
+diff --git a/profiles/htst.json b/profiles/htst.json
+index 86b1995..c17fb11 100644
+--- a/profiles/htst.json
++++ b/profiles/htst.json
+@@ -5,7 +5,7 @@
+   "fan_roast_pct": 85,
+   "fan_cool_pct": 100,
+   "dry_end_temp_c": 160,
+-  "fc_arm_temp_c": 195,
++  "fc_arm_temp_c": 190,
+   "fc_fallback_temp_c": 212,
+   "dev_ror_c_per_min": 8,
+   "dtr_target": 0.16,
+diff --git a/profiles/ltlt.json b/profiles/ltlt.json
+index a903783..208f3b7 100644
+--- a/profiles/ltlt.json
++++ b/profiles/ltlt.json
+@@ -5,7 +5,7 @@
+   "fan_roast_pct": 85,
+   "fan_cool_pct": 100,
+   "dry_end_temp_c": 160,
+-  "fc_arm_temp_c": 195,
++  "fc_arm_temp_c": 190,
+   "fc_fallback_temp_c": 212,
+   "dev_ror_c_per_min": 4,
+   "dtr_target": 0.22,
+diff --git a/profiles/mtmt.json b/profiles/mtmt.json
+index 9c7f540..e23ecab 100644
+--- a/profiles/mtmt.json
++++ b/profiles/mtmt.json
+@@ -5,11 +5,11 @@
+   "fan_roast_pct": 85,
+   "fan_cool_pct": 100,
+   "dry_end_temp_c": 160,
+-  "fc_arm_temp_c": 195,
++  "fc_arm_temp_c": 190,
+   "fc_fallback_temp_c": 212,
+   "dev_ror_c_per_min": 6,
+   "dtr_target": 0.2,
+-  "drop_l_star": 53.0,
++  "drop_l_star": 52.5,
+   "drop_hue_deg": 0,
+   "drop_color_hold_s": 5,
+   "drop_color_decay": 1,

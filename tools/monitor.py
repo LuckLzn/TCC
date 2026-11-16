@@ -330,7 +330,10 @@ class SupervisorTorrador(tk.Tk):
                         self.cabecalho_salvo = True
 
                     if self.arquivo_csv:
-                        self.arquivo_csv.write(linha + "\n")
+                        # Só H/D viram dados; o resto (logs de boot, respostas "#") entra
+                        # como comentário para o pandas (load_log usa comment="#").
+                        dado = linha.startswith(("H,", "D,"))
+                        self.arquivo_csv.write((linha if dado or linha.startswith("#") else "# " + linha) + "\n")
                         self.arquivo_csv.flush()
                     self.fila_rx.put(linha)
             except Exception:

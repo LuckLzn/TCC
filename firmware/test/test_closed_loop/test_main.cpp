@@ -77,7 +77,8 @@ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau
     FsmInputs in;
     in.t_s = static_cast<float>(t);
     in.bt_c = bt;
-    in.pops_in_window = pops.countSince(static_cast<uint32_t>(t) * 1000u, 10000u);
+    in.pops_in_window = pops.countSince(static_cast<uint32_t>(t) * 1000u,
+                                       static_cast<uint32_t>(fsm.config().fc_window_s * 1000.0f));
     in.cmd_start = (t == 0);
     // Operador carrega os grãos quando a câmara está pré-aquecida.
     if (fsm.state() == State::Preheat && bt >= profile.charge_temp_c - 3.0f) in.cmd_charge = true;

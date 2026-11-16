@@ -66,7 +66,7 @@ void begin(uint8_t zc_pin, uint8_t gate_pin, float mains_hz) {
   attachInterrupt(digitalPinToInterrupt(zc_pin), onZeroCross, RISING);
 
   g_timer = timerBegin(1, 80, true);  // 80 MHz / 80 = 1 MHz
-  timerAttachInterrupt(g_timer, onTick, true);
+  timerAttachInterrupt(g_timer, onTick, false);  // core 2.x: interrupção por borda não é suportada
   timerAlarmWrite(g_timer, cfg::kDimmerTickUs, true);
   timerAlarmEnable(g_timer);
 }
@@ -74,9 +74,8 @@ void begin(uint8_t zc_pin, uint8_t gate_pin, float mains_hz) {
 void setPower(float pct) {
   if (pct < 0.0f) pct = 0.0f;
   
-  // Limite operacional seguro do timer é 99%
-  // Isso evita o cálculo de delay = 0 e o "ponto cego" da interrupção.
-  if (pct > 99.0f) pct = 99.0f; 
+  // Teto de 99 %: mantém o disparo longe do cruzamento por zero.
+  if (pct > kMaxPowerPct) pct = kMaxPowerPct;
   
   g_power = pct;
   const uint32_t delay_us = roaster::firingDelayUs(pct, g_timing);

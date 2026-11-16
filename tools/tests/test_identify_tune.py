@@ -23,7 +23,7 @@ def step_log(k=2.4, tau=80.0, theta=7.0, du=60.0, noise=0.25, pre=30, n=900, see
 
 
 def test_find_step():
-    assert find_step(np.array([0, 0, 0, 60, 60])) == 3
+    assert find_step(np.array([0, 0, 0, 60, 60])) == (3, 60.0)
     with pytest.raises(ValueError):
         find_step(np.zeros(10))
 

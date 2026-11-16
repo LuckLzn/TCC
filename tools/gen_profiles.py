@@ -28,8 +28,16 @@ FIELDS = [
 ]
 
 
+def _no_duplicate_keys(pairs: list) -> dict:
+    keys = [k for k, _ in pairs]
+    dup = sorted({k for k in keys if keys.count(k) > 1})
+    if dup:
+        raise ValueError(f"chave repetida no JSON: {', '.join(dup)} (o último valor venceria em silêncio)")
+    return dict(pairs)
+
+
 def load_profile(path: Path) -> dict:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicate_keys)
     validate(data, path.name)
     return data
 
@@ -133,7 +141,8 @@ def main(argv: list[str] | None = None) -> int:
         print("OK:", ", ".join(names))
         return 0
     args.out.write_text(render(profiles), encoding="utf-8")
-    print(f"gerado {args.out.relative_to(ROOT)} com {len(profiles)} perfis: {', '.join(names)}")
+    shown = args.out.relative_to(ROOT) if args.out.resolve().is_relative_to(ROOT) else args.out
+    print(f"gerado {shown} com {len(profiles)} perfis: {', '.join(names)}")
     return 0
 
 

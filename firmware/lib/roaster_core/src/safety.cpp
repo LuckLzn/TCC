@@ -44,7 +44,6 @@ bool SafetyMonitor::clear(const SafetyInputs& in) {
   SafetyInputs probe = in;
   probe.heater_pct = 0.0f;  // ao limpar, a resistência está desligada
   fan_low_ = false;
-  overtemp_pending_ = false;
   if (evaluate(probe) != Fault::None) return false;
   if (in.bt_c > cfg_.max_bt_c - cfg_.clear_margin_c) return false;
   active_ = Fault::None;

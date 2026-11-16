@@ -3,52 +3,81 @@
 ## Camadas (seção 3.2 do TCC)
 
 1. **Física**: planta térmica, sensores e atuadores.
-2. **Controle**: firmware do ESP32 DevKit (PID, FSM, DSP) e firmware da câmera (visão).
-3. **Supervisão**: Artisan Scope (protocolo TC4) ou `tools/serial_logger.py` (CSV) + análise em Python/MATLAB.
+2. **Controle**: firmware do ESP32 DevKit (PID, FSM, DSP) e firmware da ESP32-CAM (visão).
+3. **Supervisão**: Artisan Scope (protocolo TC4), `tools/serial_logger.py` (CSV pela linha de
+   comando) ou `tools/monitor.py` (supervisório gráfico Tk + CSV), mais análise em Python/MATLAB.
 
 ## Organização do código
 
 ```
 firmware/lib/roaster_core   lógica pura em C++ (sem Arduino), testada no PC
 firmware/src/controller     drivers + tarefas FreeRTOS do DevKit
-firmware/src/camera         captura e cor na placa da câmera
+firmware/src/camera         captura, cor e interface web de ajuste na ESP32-CAM
 firmware/test               testes Unity (pio test -e native), inclusive malha fechada simulada
-tools/                      logger, identificação, sintonia, simulação, métricas
+tools/                      logger, monitor, identificação, sintonia, simulação, métricas
 matlab/                     equivalentes em MATLAB da identificação e sintonia
-profiles/                   perfis HTST/MTMT/LTLT em JSON -> default_profiles.h
+profiles/                   perfis HTST/MTMT/LTLT em JSON -> default_profiles.h (gen_profiles.py)
 ```
 
-A separação entre `roaster_core` (lógica) e `src/` (hardware) permite testar
-PID, FSM, detector de crack, protocolos e segurança no PC, sem o torrador
-(etapa descendente do Modelo em V, verificada antes da integração).
+A separação entre `roaster_core` (lógica) e `src/` (hardware) permite testar PID, filtro da BT,
+FSM, detector de crack, protocolos e segurança no PC, sem o torrador (etapa descendente do
+Modelo em V, verificada antes da integração).
 
 ## Tarefas e núcleos (RNF-04)
 
 | Tarefa | Núcleo | Prioridade | Período | Função |
 |---|---|---|---|---|
-| `ControlTask` | 1 | 5 | 1 s (`vTaskDelayUntil`) | MAX6675 → RoR → segurança → FSM → PID+FF → dimmer/soprador → telemetria |
+| `ControlTask` | 1 | 5 | 1 s (`vTaskDelayUntil`) | MAX6675 → `TempFilter` → RoR → segurança → FSM → PID+FF → intertravamento → dimmer/soprador → telemetria |
 | `CommTask` | 1 | 2 | 10 ms | USB: Artisan (TC4) ou LOG CSV; comandos |
-| `AudioTask` | 0 | 4 | 32 ms (bloco de 512 amostras) | I2S-ADC 16 kHz → Hann → FFT → detector de estalos |
-| `CamRxTask` | 0 | 3 | 10 ms | UART2: linhas `$CAM` da câmera |
+| `AudioTask` | 0 | 4 | ~5,9 ms (bloco de 512 amostras a ~87 kHz) | I2S-ADC → Hann → FFT 512 (50 % de sobreposição) → detector de estalos |
+| `CamRxTask` | 0 | 3 | 10 ms | UART2: linhas `$CAM` e respostas `#` da câmera |
 | `loop()` | 1 | 1 | 20 ms | botão BOOT |
 | ISR zero-cross / timer 50 µs | — | — | 120 Hz / 20 kHz | disparo do TRIAC |
 
-A `ControlTask` é registrada no *task watchdog* (5 s): se travar, o ESP32
-reinicia e o gate do TRIAC volta a nível baixo (resistência desligada).
+A `ControlTask` é registrada no *task watchdog* (5 s): se travar, o ESP32 reinicia e o gate do
+TRIAC volta a nível baixo (resistência desligada).
+
+## Medição da BT
+
+`Max6675::read` faz a leitura por SPI de software e só rejeita palavras inválidas (bit D2 =
+termopar aberto, confirmado em 2 leituras; bits D15/D1 diferentes de 0). Em seguida o
+`TempFilter` (`roaster_core/temp_filter.h`) aplica:
+
+1. faixa física de −10 a 300 °C;
+2. rejeição de outliers: desvio > 12 °C da mediana das últimas 5 leituras é descartado; depois de
+   4 rejeições seguidas o valor é aceito como degrau real e o histórico recomeça;
+3. mediana de 5 leituras;
+4. limitador de inclinação: no máximo +2,5 °C e −3,5 °C por amostra (1 s).
+
+Leituras descartadas não renovam o `last_tc_ok_ms`. Por isso o `TC_STALE` usa 5,5 s
+(= (4 + 1) × 1 s + 0,5 s de folga): uma queda brusca na carga, rejeitada pelo filtro, não vira falha.
+
+> O filtro deixa a BT mais lisa, mas acrescenta atraso (a mediana de 5 equivale a ~2 s) e limita a
+> velocidade aparente na carga. Leve isso em conta na sintonia e na leitura do RoR.
 
 ## Malha de controle
 
 ```
             ┌──────────── feedforward FOPDT: (SP − Tamb + τ·dSP/dt)/K ──────────┐
-SP(t) ──►(+)─► PID (posicional, anti-windup por clamping, D na medição) ──►(+)─► sat 0..100 % ─► dimmer ─► planta
-          ▲−                                                                                          │
-          └────────────────────────────── BT (MAX6675, 1 Hz) ◄──────────────────────────────────────────┘
+SP(t) ──►(+)─► PID (posicional, anti-windup por clamping, D na medição) ──►(+)─► sat 0..99 % ─► dimmer ─► planta
+          ▲−                                                                                         │
+          └──────────────────────── BT (MAX6675 + TempFilter, 1 Hz) ◄─────────────────────────────────┘
 ```
 
-- O PID implementa a eq. (3) do TCC. A derivada é calculada sobre a medição para evitar picos quando o SP muda.
+- O PID implementa a eq. (3) do TCC. A derivada é calculada sobre a medição para evitar picos
+  quando o SP muda. A saída satura em 99 %, o mesmo teto do dimmer, para o anti-windup enxergar a
+  saturação real.
 - O **feedforward** usa o modelo da Fase 1 e resolve o erro de regime em rampa, que um PI sozinho
-  não elimina numa planta tipo 0. Na simulação, sem ele o SIMC não atende o RNF-01; com ele, atende com folga.
-- A potência pedida é linear em potência. `phase_angle.cpp` inverte a eq. (6) para achar o ângulo de disparo.
+  não elimina numa planta tipo 0. `MODEL;0` (K = 0) desliga o feedforward.
+- A potência pedida é linear em potência. `phase_angle.cpp` inverte a eq. (6) para achar o ângulo
+  de disparo; `ZCOFF;<µs>` compensa o atraso do detector de zero do módulo.
+- **Intertravamento do soprador** (`main.cpp`): com o soprador abaixo de `cfg::kMinSafeFanPct`
+  (35 %) a resistência fica em 0 %, e ela só é liberada 2 s (`kFanSpinUpMs`) depois que o soprador
+  passa do limiar. Enquanto o intertravamento segura a saída, o PID é reiniciado para não acumular
+  integral. O monitor de segurança usa o mesmo limiar de 35 % para o `FAN_LOW`.
+
+Valores padrão (usados se a NVS estiver vazia): `GAINS;1.6913;0.02621;0` e
+`MODEL;2.8927;78.93;5.13;24` (identificação da Fase 1).
 
 ## Máquina de estados (RF-06)
 
@@ -58,9 +87,9 @@ stateDiagram-v2
   IDLE --> PREHEAT: START
   PREHEAT --> DRYING: CHARGE (grãos na câmara)
   DRYING --> MAILLARD: BT ≥ dry_end (160 °C)
-  MAILLARD --> DEVELOPMENT: BT ≥ 190 °C e ≥ 3 estalos em 10 s
-  MAILLARD --> DEVELOPMENT: fallback (BT ≥ limite ou fim da curva)
-  DEVELOPMENT --> COOLING: DTR alvo / cor alvo / BT máx / DROP
+  MAILLARD --> DEVELOPMENT: armado (BT ≥ 190 °C, latch) e ≥ 2 estalos em 20 s
+  MAILLARD --> DEVELOPMENT: fallback (BT ≥ 212 °C ou fim da curva)
+  DEVELOPMENT --> COOLING: DTR alvo / cor alvo (L* ou matiz) / BT máx / DROP
   COOLING --> DONE: BT < 50 °C
   DONE --> PREHEAT: START
   IDLE --> STEP_TEST: STEP;pct
@@ -73,57 +102,109 @@ stateDiagram-v2
   end note
 ```
 
-Qualquer estado vai para `FAULT` quando o monitor de segurança acusa falha
-(resistência 0 %, soprador 100 %). `RESET` volta a `IDLE` só depois que a causa some.
+- Qualquer estado vai para `FAULT` quando o monitor de segurança acusa falha (resistência 0 %,
+  soprador 100 %). `RESET` volta a `IDLE` só depois que a causa some (e com BT < 230 °C).
+- `ABORT` em qualquer estado ativo vai direto para `COOLING` (motivo `ABORT`, sem evento `DROP`).
+- `START` só é aceito em `IDLE`/`DONE`; no meio da torra ele é ignorado (não troca o perfil nem
+  zera o RoR). Perfil desconhecido é recusado com aviso na serial.
+- O arme do detector acústico é **travado** (latch) na `MAILLARD`: oscilações de ±1 °C em torno de
+  190 °C não zeram a contagem. Estalos recebidos antes do arme são descartados.
 
 ### Por que re-ancorar o SP no first crack
 
-Até o FC, o SP segue a curva do perfil. No instante do FC detectado, o SP
-passa a partir da BT real naquele momento e sobe com o RoR de desenvolvimento
-do perfil. O tempo de desenvolvimento é calculado para atingir o DTR alvo:
-`t_dev = DTR · t_FC / (1 − DTR)`. Assim um lote mais úmido, com FC mais tarde,
-recebe o desenvolvimento proporcional correto. Isso fecha a malha em relação ao
-produto (seção 2.5.2).
+Até o FC, o SP segue a curva do perfil. No instante do FC, o SP passa a partir da BT real naquele
+momento e sobe com o RoR de desenvolvimento do perfil (limitado a `drop_max_bt_c`). O tempo de
+desenvolvimento é calculado para atingir o DTR alvo: `t_dev = DTR · t_FC / (1 − DTR)`. Assim um
+lote mais úmido, com FC mais tarde, recebe o desenvolvimento proporcional correto. Isso fecha a
+malha em relação ao produto (seção 2.5.2).
+
+### Critérios de corte na DEVELOPMENT
+
+Avaliados a cada segundo, nesta ordem de prioridade:
+
+1. `DROP` manual;
+2. **DTR** atingido;
+3. **cor**: com `drop_l_star > 0` só o L\* conta (corta com L\* ≤ alvo); o matiz
+   (`drop_hue_deg`) só é usado se o L\* estiver desativado. A cor precisa ficar no alvo por
+   `drop_color_hold_s` (5 s) acumulados; fora do alvo o acumulado zera (`drop_color_decay = 0`) ou
+   decai `drop_color_decay` s por segundo (1 nos perfis atuais, para tolerar a oscilação de L\* dos
+   grãos girando). Câmera inválida zera o acumulado;
+4. **BT máxima** do perfil (`drop_max_bt_c`).
+
+### Perfis atuais (`profiles/*.json`)
+
+| Perfil | Curva até o FC | Carga | RoR dev. | DTR | Corte por cor | BT máx |
+|---|---|---|---|---|---|---|
+| HTST | 110 → 210 °C em 420 s | 170 °C | 8 °C/min | 0,16 | — | 222 °C |
+| MTMT | 110 → 208 °C em 600 s | 155 °C | 6 °C/min | 0,20 | L\* ≤ 52,5 por 5 s | 222 °C |
+| LTLT | 85 → 206 °C em 900 s | 140 °C | 4 °C/min | 0,22 | — | 220 °C |
+
+Comuns: soprador 85 % na torra e 100 % no resfriamento, fim da secagem 160 °C, arme do FC 190 °C,
+fallback do FC 212 °C.
 
 ## Segurança (RNF-03)
 
 | Falha | Condição | Ação |
 |---|---|---|
 | `OVERTEMP` | BT > 250 °C | resistência 0 %, soprador 100 %, trava |
-| `TC_OPEN` | bit D2 do MAX6675 (termopar desconectado) | idem |
-| `TC_STALE` | 3 s sem leitura válida | idem |
+| `TC_OPEN` | bit D2 do MAX6675 em 2 leituras seguidas (termopar desconectado) | idem |
+| `TC_STALE` | 5,5 s sem leitura aceita pelo `TempFilter` | idem |
 | `NO_ZERO_CROSS` | resistência comandada e 500 ms sem pulso de zero | idem |
-| `FAN_LOW` | resistência ligada com soprador < 40 % por 3 s | idem (protege a resistência da pipoqueira) |
+| `FAN_LOW` | resistência ligada com soprador < 35 % por 3 s | idem (protege a resistência) |
 | watchdog | `ControlTask` travada por 5 s | reinício do ESP32 |
 
-Além disso: sem pulsos de zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
+Além disso: o intertravamento do soprador corta a resistência antes do `FAN_LOW`, sem pulsos de
+zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
 
 ## Detector de first crack (RF-04)
 
-- ADC1 a 16 kHz via I2S/DMA, blocos de 512 amostras (32 ms), analisados com **50 % de sobreposição**.
-- Janela de Hann (eq. 5) e FFT radix-2 própria (`fft.cpp`).
-- Estalo = energia em 2–5 kHz acima de `threshold` × piso adaptativo **e** aumento relativo
-  nos agudos maior que `band_over_low` × aumento nos graves (40–1500 Hz). A segunda condição rejeita
-  batidas de grão e trancos do motor. Um período refratário de 80 ms evita contar o mesmo estalo duas vezes.
-- A FSM só aceita estalos com BT ≥ 190 °C e exige ≥ 3 em 10 s (seção 3.5.3).
-- Parâmetros ajustáveis em campo: `CRACK;<threshold>;<band_over_low>` e `SAVE`.
-- Com o comando `STATUS` aparece a taxa de amostragem **medida**. A coluna `snr` do log mostra a relação da banda.
+- ADC1 (GPIO36) via I2S/DMA, taxa pedida 87,5 kHz. No modo ADC interno do ESP32 a taxa real
+  difere da configurada (≈ 86,8 kHz medidos); a `AudioTask` mede a taxa efetiva a cada 2 s e
+  reconfigura o detector quando ela muda mais de 3 % (só fora da torra). `STATUS` mostra `fs_medida`.
+- Blocos de 512 amostras (≈ 5,9 ms), FFT de 512 pontos (≈ 170 Hz por bin) com **50 % de
+  sobreposição**, janela de Hann (eq. 5) e FFT radix-2 própria (`fft.cpp`).
+- Estalo = energia em 2–5 kHz acima de `threshold` × piso adaptativo **e** aumento relativo nos
+  agudos maior que `band_over_low` × aumento nos graves (40–1500 Hz). A segunda condição rejeita
+  batidas de grão e trancos do motor. Período refratário de 0,45 s.
+- Piso de ruído: média dos primeiros quadros (≥ 1,5 s) e depois média móvel exponencial
+  (`noise_alpha` = 0,05 por quadro); com energia alta contínua ele adapta 20× mais devagar.
+- O detector só roda em `DRYING`/`MAILLARD`/`DEVELOPMENT` e é reiniciado a cada torra. A FSM só
+  aceita estalos depois do arme (BT ≥ 190 °C) e exige ≥ 2 em 20 s (`FsmConfig`). Valores ajustados
+  pela torra de 15/11/2026: no início do FC de um lote de 30 g os estalos vêm espaçados de 5 a 17 s, e
+  o arme 5 °C mais baixo absorve o desvio de posicionamento do termopar. Com só 2 estalos, um falso
+  positivo pesa mais: o `threshold` do detector precisa manter `pops = 0` antes do arme.
+- Parâmetros em campo: `CRACK;<threshold>;<band_over_low>` e `SAVE`. Mudar o `CRACK` durante a
+  torra reinicia o piso de ruído (≈ 1,5 s sem detecção).
+- A coluna `snr` do log traz o **pico** da relação banda/piso no último segundo, comparável ao
+  `threshold`.
 
 ## Visão (RF-05)
 
-- A placa da câmera captura em QVGA RGB565 a 2 Hz. A média da ROI descarta pixels estourados
-  (reflexo no vidro) e muito escuros.
-- Conversão para HSV (matiz, que é o indicador principal) e CIELAB (L\*, que é a medida
-  colorimétrica usual de grau de torra).
-- AWB, AEC e AGC são **travados** depois do ajuste inicial (`LOCK`) ou fixados manualmente (`EXP`),
-  porque correção automática durante a torra falsearia a evolução da cor.
-- A cor de corte é opcional por perfil (`drop_hue_deg`). Por padrão ela é só registrada: os
-  limiares precisam vir dos ensaios (Fase 4).
+- A ESP32-CAM captura em QVGA RGB565 a 2 Hz. A média da ROI (amostrando 1 de cada 2 pixels em x e y)
+  descarta pixels estourados (> 245) e muito escuros (< 15); `valid_frac` é a fração aproveitada.
+- Conversão para HSV e CIELAB (D65). **L\*** é o critério principal de corte; o matiz fica como
+  alternativa e registro.
+- Todos os parâmetros do sensor (AWB, AEC, AGC, exposição, ganho, brilho, contraste, saturação,
+  correções e LED) ficam numa tabela única usada pelos comandos UART, pela interface web, pela NVS
+  (namespace `camtune`) e pelo `INFO`.
+- AWB, AEC e AGC devem ficar **travados** durante a torra (`LOCK` ou exposição fixa com `EXP`),
+  porque correção automática falsearia a evolução da cor. Se a configuração salva tiver `aec=1`, a
+  câmera faz automático por 3 s e trava a cada boot.
+- No controlador, a amostra de cor só vale se tiver menos de 3 s e `valid_frac ≥ 0,2` (`cam_ok`).
+- Interface web de ajuste (`CAM_WIFI_DEBUG=1`): rede `torrador-cam`, página `http://192.168.4.1/`
+  com vídeo ao vivo (porta 81, `/stream`), ROI arrastável, histograma, valores medidos, controles de
+  todos os parâmetros, travar/salvar e foto em JPEG (`/snap`).
 
 ## Protocolos
 
-### Câmera → controlador (UART, 115200)
+### Câmera → controlador (UART, 115200 8N1)
 `$CAM,<ms>,<H>,<S>,<V>,<L>,<a>,<b>,<frac_valida>*HH`, com checksum XOR no estilo NMEA.
+Linhas que começam com `#` são respostas da câmera (ex.: `INFO`) e aparecem no `STATUS`.
+
+### Controlador → câmera
+`CAM:<comando>` na USB é repassado pela UART2: `LOCK`, `EXP;<aec>;<agc>`, `ROI;x;y;w;h`
+(frações 0..1), `LED;<pct>`, `SET;<parâmetro>;<valor>` (qualquer item da tabela, ex.:
+`SET;WB_MODE;3`), `SAVE`, `INFO`.
 
 ### USB: modo LOG (padrão)
 Cabeçalho `H,...` e uma linha `D,...` por segundo:
@@ -137,6 +218,8 @@ potência [%] e matiz [°] (*Extra Devices → TC4 34*). `OT1` = potência manua
 com eventos fica no modo LOG.
 
 ### Comandos (os dois modos)
-`START;<perfil>`, `CHARGE`, `DROP`, `ABORT`, `RESET`, `STEP;<pct>`, `MANUAL;<pct>`, `FAN;<pct>`,
-`GAINS;kp;ki;kd`, `MODEL;K;tau;theta;Tamb`, `CRACK;thr;b/l`, `ZCOFF;<us>`, `SAVE`,
-`STATUS`, `HELP`, `MODE;<LOG|ARTISAN>`, `CAM:<comando da câmera>`.
+`START;<HTST|MTMT|LTLT>`, `CHARGE`, `DROP`, `ABORT`, `RESET`, `STEP;<pct>`, `MANUAL;<pct>`,
+`FAN;<pct>` (`FAN` sem valor = automático), `GAINS;kp;ki;kd`, `MODEL;K;tau;theta;Tamb`,
+`CRACK;thr;b/l`, `ZCOFF;<us>`, `SAVE`, `STATUS`, `HELP`, `MODE;<LOG|ARTISAN>`,
+`CAM:<comando da câmera>`. Separador `;` (também aceita espaço); maiúsculas e minúsculas tanto faz.
+`SAVE` grava na NVS: ganhos, modelo, parâmetros do crack, `ZCOFF`, último perfil e modo.

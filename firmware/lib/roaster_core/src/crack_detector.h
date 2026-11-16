@@ -11,8 +11,9 @@
 //      um tranco do motor eleva sobretudo os graves; o estalo eleva os agudos.
 // Um período refratário evita contar o mesmo estalo duas vezes.
 //
-// A homologação do evento "first crack" (>= 3 estalos em 10 s, seção 3.5.3)
-// fica em PopWindow, usada pela máquina de estados.
+// A homologação do evento "first crack" (>= FsmConfig::fc_min_pops [2] estalos em
+// fc_window_s [20 s], com o detector armado) usa PopWindow + RoastFsm.
+// No firmware, main.cpp configura n = cfg::kAudioBlock (512) e fs = taxa medida.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -21,7 +22,7 @@ namespace roaster {
 
 struct CrackDetectorConfig {
   float fs_hz = 86823.0f;       // taxa real medida no I2S-ADC do ESP32
-  size_t n = 1024;              // 1024 pontos = ~84,8 Hz/bin (usa kMaxN já alocado)
+  size_t n = 1024;              // padrão da classe; o firmware usa 512 (~170 Hz/bin a 86,8 kHz)
   float band_lo_hz = 2000.0f;
   float band_hi_hz = 5000.0f;
   float threshold = 3.35f;       // energia da banda / piso de ruído da banda

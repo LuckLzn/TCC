@@ -1,9 +1,8 @@
 #include "max6675.h"
 
 namespace {
-constexpr float kMaxStepC = 15.0f;        // salto máximo plausível entre leituras (Ts = 1 s)
-constexpr uint8_t kMaxConsecRejects = 2;  // na 3ª consecutiva o valor é aceito (mudança real)
-constexpr uint8_t kOpenConfirm = 2;       // D2 em 2 leituras seguidas = termopar aberto
+// A rejeição de saltos implausíveis fica no TempFilter (roaster_core/temp_filter.h).
+constexpr uint8_t kOpenConfirm = 2;  // D2 em 2 leituras seguidas = termopar aberto
 }
 
 void Max6675::begin() {

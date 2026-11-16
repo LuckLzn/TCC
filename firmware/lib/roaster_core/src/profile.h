@@ -21,7 +21,7 @@ struct Profile {
   float fan_roast_pct = 85.0f;     // PWM do soprador durante a torra
   float fan_cool_pct = 100.0f;     // PWM do soprador no resfriamento
   float dry_end_temp_c = 160.0f;   // marco fim da secagem / início Maillard (só registro)
-  float fc_arm_temp_c = 195.0f;    // arma o detector acústico (trava até sair da MAILLARD)
+  float fc_arm_temp_c = 190.0f;    // arma o detector acústico (trava até sair da MAILLARD)
   float fc_fallback_temp_c = 212.0f;  // FC marcado por temperatura se não houver detecção
   float dev_ror_c_per_min = 6.0f;  // RoR alvo após o FC (SP re-ancorado na BT do FC)
   float dtr_target = 0.20f;        // razão de desenvolvimento alvo (0..1)

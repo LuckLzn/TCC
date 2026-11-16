@@ -3,7 +3,7 @@
 // Tarefas FreeRTOS (RNF-04):
 //   Core 1  ControlTask (prio 5, 1 Hz): MAX6675 -> RoR -> segurança -> FSM -> PID -> dimmer/soprador
 //   Core 1  CommTask    (prio 2): USB serial (Artisan TC4 ou LOG CSV) e comandos
-//   Core 0  AudioTask   (prio 4): I2S-ADC 16 kHz -> Hann -> FFT -> detector de estalos
+//   Core 0  AudioTask   (prio 4): I2S-ADC (~87 kHz, blocos de 512) -> Hann -> FFT -> detector de estalos
 //   Core 0  CamRxTask   (prio 3): recebe HSV/LAB da placa da câmera pela UART2
 //
 // Comunicação entre tarefas: filas (comandos, estalos) e um mutex para o estado
@@ -86,9 +86,19 @@ void controlTask(void*) {
   esp_task_wdt_add(nullptr);
 
   RoastFsm fsm;
-  Pid pid;
+  PidConfig pid_cfg;
+  pid_cfg.out_max = dimmer::kMaxPowerPct;  // o PID "sabe" o teto real do dimmer (anti-windup correto)
+  Pid pid(pid_cfg);
   RorEstimator ror(30);
-  SafetyMonitor safety;
+
+  // Um único limiar de soprador para o intertravamento e para o monitor de segurança,
+  // e TC_STALE com folga maior que a janela de rejeição do TempFilter
+  // (accept_after rejeições seguidas a 1 Hz + 1 ciclo de margem).
+  SafetyConfig safety_cfg;
+  safety_cfg.min_fan_for_heat_pct = cfg::kMinSafeFanPct;
+  safety_cfg.tc_stale_ms =
+      (TempFilterConfig().accept_after + 1u) * cfg::kControlPeriodMs + cfg::kControlPeriodMs / 2;
+  SafetyMonitor safety(safety_cfg);
   PopWindow pops;
 
   Profile profile;
@@ -133,6 +143,8 @@ void controlTask(void*) {
     while (xQueueReceive(g_cmd_q, &c, 0) == pdTRUE) {
       switch (c.type) {
         case CmdType::Start: {
+          // START só tem efeito em IDLE/DONE: não troca o perfil nem zera o RoR no meio da torra.
+          if (fsm.state() != State::Idle && fsm.state() != State::Done) break;
           Profile p;
           if (c.text[0] && profileByName(c.text, p)) {
             profile = p;
@@ -239,6 +251,7 @@ void controlTask(void*) {
         cam_rx != 0 && now - cam_rx < cfg::kCamStaleMs && cam.valid_frac >= cfg::kCamMinValidFrac;
     in.color_valid = cam_ok;
     in.hue_deg = cam.h;
+    in.l_star = cam.l;  // critério principal de corte por cor (drop_l_star)
 
     // 5) Segurança com os atuadores atuais, depois FSM
     SafetyInputs si;
@@ -272,15 +285,18 @@ void controlTask(void*) {
     if (fan_override >= 0.0f && !forced_fan) fan_pct = fan_override;
 
     // Intertravamento instantâneo (0 ms) + 2 s de pré-ventilação antes de energizar a resistência
-
+    bool interlocked = false;
     if (fan_pct < cfg::kMinSafeFanPct) {
       fan_on_since_ms = 0;
-      u = 0.0f;
+      interlocked = true;
     } else {
       if (fan_on_since_ms == 0) fan_on_since_ms = now;
-      if (now - fan_on_since_ms < cfg::kFanSpinUpMs) {
-        u = 0.0f;
-      }
+      if (now - fan_on_since_ms < cfg::kFanSpinUpMs) interlocked = true;
+    }
+    if (interlocked) {
+      u = 0.0f;
+      // A saída real é 0: sem isso o integrador continuaria acumulando (windup).
+      if (o.heater == HeaterMode::Pid) pid.reset(bt);
     }
 
     // 7) Segurança com os valores que serão aplicados (soprador x resistência)
@@ -535,6 +551,13 @@ void handleLine(const char* line) {
     case CmdType::Status: printStatus(); break;
     case CmdType::Help: printHelp(); break;
     default:
+      if (c.type == CmdType::Start && c.text[0]) {
+        Profile probe;
+        if (!profileByName(c.text, probe)) {
+          Serial.printf("# perfil desconhecido: %s (use HTST, MTMT ou LTLT)\n", c.text);
+          break;
+        }
+      }
       if (xQueueSend(g_cmd_q, &c, pdMS_TO_TICKS(100)) != pdTRUE) Serial.println("# fila cheia");
       if (c.type == CmdType::Start) printHeader();
       break;

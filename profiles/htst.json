@@ -9,8 +9,10 @@
   "fc_fallback_temp_c": 212,
   "dev_ror_c_per_min": 8,
   "dtr_target": 0.16,
+  "drop_l_star": 0,
   "drop_hue_deg": 0,
+  "drop_color_hold_s": 5,
+  "drop_color_decay": 1,
   "drop_max_bt_c": 222,
-  "fc_arm_temp_c": 195, "drop_l_star": 0, "drop_color_hold_s": 5, "drop_color_decay": 1,
   "points": [[0, 110], [60, 135], [180, 165], [300, 192], [360, 202], [420, 210]]
 }
