@@ -24,7 +24,7 @@ ORDER = ["HTST", "MTMT", "LTLT"]
 FIELDS = [
     "charge_temp_c", "fan_roast_pct", "fan_cool_pct", "dry_end_temp_c",
     "fc_arm_temp_c", "fc_fallback_temp_c", "dev_ror_c_per_min", "dtr_target",
-    "drop_l_star", "drop_hue_deg", "drop_color_hold_s", "drop_max_bt_c",
+    "drop_l_star", "drop_hue_deg", "drop_color_hold_s", "drop_max_bt_c", "drop_color_decay",
 ]
 
 

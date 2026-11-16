@@ -34,7 +34,7 @@ inline Profile profile_htst() {
 
 // Média temperatura, médio tempo (perfil de equilíbrio para cafés especiais). Valores iniciais: conferir com Debona (2021).
 inline Profile profile_mtmt() {
-  static const ProfilePoint pts[] = {{0.000f, 95.000f}, {120.000f, 135.000f}, {300.000f, 162.000f}, {480.000f, 192.000f}, {540.000f, 201.000f}, {600.000f, 208.000f}};
+  static const ProfilePoint pts[] = {{0.000f, 110.000f}, {120.000f, 135.000f}, {300.000f, 162.000f}, {480.000f, 192.000f}, {540.000f, 201.000f}, {600.000f, 208.000f}};
   Profile p = makeProfile("MTMT", pts, 6);
   p.charge_temp_c = 155.000f;
   p.fan_roast_pct = 85.000f;

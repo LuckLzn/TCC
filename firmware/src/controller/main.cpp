@@ -67,6 +67,7 @@ QueueHandle_t g_pop_q;  // uint32_t (millis do estalo): AudioTask -> ControlTask
 volatile bool g_audio_active = false;
 volatile bool g_audio_ok = false;
 volatile float g_audio_snr = 0.0f;
+float g_audio_snr_peak = 0.0f;  // pico da relação da banda desde a última linha D (protegido por g_mtx)
 volatile float g_audio_fs = 0.0f;
 volatile bool g_crack_cfg_dirty = true;
 
@@ -314,7 +315,8 @@ void controlTask(void*) {
       g_tel.cam = cam;
       g_tel.pops = static_cast<uint8_t>(in.pops_in_window);
       g_tel.armed = o.crack_armed;
-      g_tel.snr = g_audio_snr;
+      g_tel.snr = g_audio_snr_peak;  // pico do último ~1 s, comparável a crack_threshold
+      g_audio_snr_peak = 0.0f;
       g_tel.event = o.event;
       g_tel.drop = o.drop_reason;
       g_tel.roast_s = o.roast_time_s;
@@ -376,12 +378,21 @@ void audioTask(void*) {
     if (active && !was_active) {
       detector.reset();
       xQueueReset(g_pop_q);  // garante fila limpa ao iniciar a detecção
+      Lock l;
+      g_audio_snr_peak = 0.0f;  // não herda pico da torra anterior
     }
     was_active = active;
     if (!active) continue;
 
     if (detector.process(block)) xQueueSend(g_pop_q, &now, 0);
     g_audio_snr = detector.snr();
+
+    // Máximo dos 2 quadros sobrepostos deste bloco; consumePeakSnr() rearma o pico interno.
+    const float pk = detector.consumePeakSnr();
+    {
+      Lock l;
+      if (pk > g_audio_snr_peak) g_audio_snr_peak = pk;
+    }
   }
 }
 // ---------------------------------------------------------------------------

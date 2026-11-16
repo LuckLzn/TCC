@@ -11,6 +11,6 @@
   "dtr_target": 0.20,
   "drop_hue_deg": 0,
   "drop_max_bt_c": 222,
-  "fc_arm_temp_c": 195, "drop_l_star": 53.0, "drop_color_hold_s": 5,
-  "points": [[0, 95], [120, 135], [300, 162], [480, 192], [540, 201], [600, 208]]
+  "fc_arm_temp_c": 195, "drop_l_star": 53.0, "drop_color_hold_s": 5, "drop_color_decay": 1,
+  "points": [[0, 110], [120, 135], [300, 162], [480, 192], [540, 201], [600, 208]]
 }

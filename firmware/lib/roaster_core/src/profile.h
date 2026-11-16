@@ -25,9 +25,16 @@ struct Profile {
   float fc_fallback_temp_c = 212.0f;  // FC marcado por temperatura se não houver detecção
   float dev_ror_c_per_min = 6.0f;  // RoR alvo após o FC (SP re-ancorado na BT do FC)
   float dtr_target = 0.20f;        // razão de desenvolvimento alvo (0..1)
+  // Corte por cor na DEVELOPMENT, com prioridade exclusiva: se drop_l_star > 0 só o
+  // L* é avaliado; drop_hue_deg é usado apenas quando o L* está desativado (o matiz
+  // sobe levemente após o FC e não serve como critério de descarga).
   float drop_l_star = 0.0f;        // corta se CIE L* <= valor (0 desativa); principal
-  float drop_hue_deg = 0.0f;       // corta se matiz <= valor (0 desativa); legado
-  float drop_color_hold_s = 5.0f;  // debounce temporal do critério de cor [s]
+  float drop_hue_deg = 0.0f;       // corta se matiz <= valor (0 desativa); fallback
+  float drop_color_hold_s = 5.0f;  // tempo acumulado no alvo exigido para cortar [s]
+  // Quanto do tempo acumulado se perde por segundo fora do alvo:
+  //   0 = zera no primeiro quadro fora (debounce estrito);
+  //   1 = decai 1 s por segundo fora (tolera o ±1,5 de L* dos grãos girando).
+  float drop_color_decay = 0.0f;
   float drop_max_bt_c = 225.0f;    // corte por temperatura (limite de segurança do perfil)
 
   // SP(t) por interpolação linear, saturando nos extremos.

@@ -49,7 +49,7 @@ void RoastFsm::enter(State s, FsmOutputs& out, RoastEvent ev) {
   if (s != state_) {
     // Arme e debounce de cor nunca atravessam uma troca de estado.
     fc_armed_ = false;
-    color_since_s_ = -1.0f;
+    resetColorHold();
   }
   state_ = s;
   if (ev != RoastEvent::None) out.event = ev;
@@ -59,6 +59,46 @@ void RoastFsm::dropTo(FsmOutputs& out, DropReason r) {
   drop_reason_ = r;
   out.drop_reason = r;
   enter(State::Cooling, out, r == DropReason::Abort ? RoastEvent::None : RoastEvent::Drop);
+}
+
+void RoastFsm::resetColorHold() {
+  color_hold_s_ = 0.0f;
+  color_last_t_s_ = -1.0f;
+}
+
+// Critério de cor da DEVELOPMENT. Prioridade exclusiva: L* quando configurado,
+// matiz só como fallback. Cada amostra no alvo soma o intervalo desde a anterior
+// (a 1 Hz, N quadros no alvo = N s, como contado no log). Fora do alvo o tempo
+// zera (drop_color_decay = 0) ou decai drop_color_decay s por segundo. Câmera
+// inválida sempre zera. Corta quando o acumulado atinge drop_color_hold_s.
+bool RoastFsm::updateColorHold(const FsmInputs& in) {
+  float dt = color_last_t_s_ < 0.0f ? 1.0f : in.t_s - color_last_t_s_;
+  if (dt < 0.0f) dt = 0.0f;
+  if (dt > 2.0f) dt = 2.0f;  // lacuna longa não vira tempo "no alvo" de uma vez
+  color_last_t_s_ = in.t_s;
+
+  bool enabled = true, hit = false;
+  if (profile_.drop_l_star > 0.0f) {
+    hit = in.l_star > 0.0f && in.l_star <= profile_.drop_l_star;
+  } else if (profile_.drop_hue_deg > 0.0f) {
+    hit = in.hue_deg <= profile_.drop_hue_deg;
+  } else {
+    enabled = false;
+  }
+
+  if (!enabled || !in.color_valid) {
+    color_hold_s_ = 0.0f;
+    return false;
+  }
+  if (hit) {
+    color_hold_s_ += dt;
+  } else {
+    color_hold_s_ = profile_.drop_color_decay > 0.0f
+                        ? color_hold_s_ - profile_.drop_color_decay * dt
+                        : 0.0f;
+    if (color_hold_s_ < 0.0f) color_hold_s_ = 0.0f;
+  }
+  return hit && color_hold_s_ >= profile_.drop_color_hold_s;
 }
 
 FsmOutputs RoastFsm::step(const FsmInputs& in) {
@@ -83,7 +123,7 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
         if (in.cmd_start && profile_.valid()) {
           t_fc_ = -1.0f;
           fc_armed_ = false;
-          color_since_s_ = -1.0f;
+          resetColorHold();
           drop_reason_ = DropReason::None;
           dev_time_final_ = roast_time_final_ = 0.0f;
           enter(State::Preheat, out, RoastEvent::Start);
@@ -135,24 +175,8 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
         const float t_fc_roast = t_fc_ - t_charge_;
         const float dev = in.t_s - t_fc_;
 
-        // Critério de cor com debounce: precisa ficar atendido, com câmera válida,
-        // por drop_color_hold_s segundos seguidos. Qualquer amostra fora do alvo ou
-        // inválida reinicia a contagem.
-        const bool use_l = profile_.drop_l_star > 0.0f;
-        const bool use_h = profile_.drop_hue_deg > 0.0f;
-        bool color_hit = false;
-        if ((use_l || use_h) && in.color_valid && in.l_star > 0.0f) {
-          color_hit = (!use_l || in.l_star <= profile_.drop_l_star) &&
-                      (!use_h || in.hue_deg <= profile_.drop_hue_deg);
-        }
-        if (!color_hit) {
-          color_since_s_ = -1.0f;
-        } else if (color_since_s_ < 0.0f) {
-          color_since_s_ = in.t_s;
-        }
-        const bool color_drop =
-            color_hit && in.t_s - color_since_s_ >= profile_.drop_color_hold_s;
-        out.color_hold_s = color_hit ? in.t_s - color_since_s_ : 0.0f;
+        const bool color_drop = updateColorHold(in);
+        out.color_hold_s = color_hold_s_;
 
         if (in.cmd_drop) {
           dropTo(out, DropReason::Manual);

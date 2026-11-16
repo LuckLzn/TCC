@@ -3,7 +3,8 @@
 //  IDLE --START--> PREHEAT --CHARGE--> DRYING --BT>=dry_end--> MAILLARD
 //  MAILLARD --(armado BT>=fc_arm_temp_c [195 °C] e >=fc_min_pops [4] estalos em fc_window_s [10 s])
 //             ou BT>=fallback ou fim da curva--> DEVELOPMENT
-//  DEVELOPMENT --DTR alvo | cor alvo (L*/matiz por drop_color_hold_s) | BT máx | DROP--> COOLING
+//  DEVELOPMENT --DTR alvo | cor alvo (L*, ou matiz se L* desativado, por drop_color_hold_s)
+//                | BT máx | DROP--> COOLING
 //  COOLING --BT<50 °C--> DONE
 //
 //  O arme do detector é TRAVADO (latch): uma vez que a BT atinge fc_arm_temp_c na
@@ -90,7 +91,7 @@ struct FsmOutputs {
   float fc_time_s = -1.0f;    // instante do FC (tempo de torra), -1 se não houve
   float dev_time_s = 0.0f;
   float dtr = 0.0f;
-  float color_hold_s = 0.0f;  // há quanto tempo o critério de cor está atendido
+  float color_hold_s = 0.0f;  // tempo acumulado com a cor no alvo (com decaimento)
 };
 
 struct FsmConfig {
@@ -114,6 +115,8 @@ class RoastFsm {
  private:
   void enter(State s, FsmOutputs& out, RoastEvent ev);
   void dropTo(FsmOutputs& out, DropReason r);
+  void resetColorHold();
+  bool updateColorHold(const FsmInputs& in);
 
   FsmConfig cfg_;
   Profile profile_;
@@ -126,7 +129,8 @@ class RoastFsm {
   float roast_time_final_ = 0.0f;
   DropReason drop_reason_ = DropReason::None;
   bool fc_armed_ = false;            // latch do arme acústico (só na MAILLARD)
-  float color_since_s_ = -1.0f;      // início do trecho contínuo com cor no alvo
+  float color_hold_s_ = 0.0f;        // tempo acumulado no alvo de cor
+  float color_last_t_s_ = -1.0f;     // instante da última avaliação de cor
 };
 
 }  // namespace roaster
