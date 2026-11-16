@@ -29,6 +29,7 @@ inline Profile profile_htst() {
   p.drop_hue_deg = 0.000f;
   p.drop_color_hold_s = 5.000f;
   p.drop_max_bt_c = 222.000f;
+  p.drop_color_decay = 1.000f;
   return p;
 }
 
@@ -48,6 +49,7 @@ inline Profile profile_mtmt() {
   p.drop_hue_deg = 0.000f;
   p.drop_color_hold_s = 5.000f;
   p.drop_max_bt_c = 222.000f;
+  p.drop_color_decay = 1.000f;
   return p;
 }
 
@@ -67,6 +69,7 @@ inline Profile profile_ltlt() {
   p.drop_hue_deg = 0.000f;
   p.drop_color_hold_s = 5.000f;
   p.drop_max_bt_c = 220.000f;
+  p.drop_color_decay = 1.000f;
   return p;
 }
 
