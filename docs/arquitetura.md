@@ -114,17 +114,22 @@ stateDiagram-v2
 - O arme do detector acústico é **travado** (latch) na `MAILLARD`: oscilações de ±1 °C em torno de
   190 °C não zeram a contagem. Estalos recebidos antes do arme são descartados.
 
-### Turning point: potência mantida e SP re-ancorado
+### Transição da carga: SP parte da BT e converge para a curva
 
-Logo após a carga a BT ainda lê o ar quente e cai até o turning point (TP). Na torra de
-16/11/2026 ela foi de 153 para 120,5 °C em 44 s, enquanto a curva pedia 100-115 °C: com erro
-negativo, o PID zerou a resistência por 17 s justamente quando os grãos frios precisavam de calor.
+Logo após a carga a BT ainda lê o ar quente e cai enquanto os grãos frios absorvem calor.
+`SP(t) = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s)`, com `charge_tau_s` = 45 s:
+o SP começa na BT medida (erro zero, sem degrau), cai junto com a leitura e sobe com a curva.
+No MTMT, carregando a 155 °C, ele passa por ~135 °C perto de 60 s e coincide com a curva
+depois de ~3 min. O feedforward usa só a inclinação da curva: a queda da leitura vem dos grãos,
+não de menos potência pedida.
 
-Agora, da carga até o TP, a resistência fica na potência do fim do pré-aquecimento
-(`HeaterMode::Hold`). O TP é a BT subir `tp_rise_c` (1 °C) acima do mínimo, depois de `tp_min_s`
-(10 s), ou `tp_max_s` (90 s) sem TP. No TP o PID assume com a integral do pré-aquecimento e o SP
-parte da BT medida: `SP = curva(t) + (BT_TP − curva(t_TP))·(1 − (t − t_TP)/tp_merge_s)`, que
-converge para a curva em `tp_merge_s` (90 s). O evento `TP` aparece no log.
+Histórico: na torra de 16/11/2026 o SP saltava para a curva (100 °C) com a BT em 153 °C e o PID
+zerou a resistência por 17 s. Na de 17/11/2026 a versão com detecção de turning point disparou
+aos 14 s (a leitura subiu 4 °C e depois caiu 19 °C, até 136,75 °C aos 107 s) e o SP saltou de
+104 para 153 °C. A exponencial não depende de detectar nada; o turning point passou a ser
+calculado na análise (`tp_time_s`, `tp_bt_c` em `analyze_roast.py`: mínimo da BT entre CHARGE
+e DRY_END). Na simulação (`test_closed_loop`), τ = 45 s foi o melhor compromisso entre 20, 30,
+45 e 60 s, sem zerar a resistência após a carga.
 
 ### Por que re-ancorar o SP no first crack
 
@@ -229,7 +234,9 @@ zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
   vazia isolada não derruba `cam_ok`.
 - Na torra de 16/11/2026 faltaram leituras em 24,7 % dos segundos com o soprador ligado e em 0,4 %
   com ele desligado (pior no resfriamento, soprador a 100 %): o problema é elétrico, ligado ao motor
-  do soprador, e não de configuração. As colunas `cam_bad` e `cam_rst` e a linha `# cam boot` no
+  do soprador, e não de configuração. Na de 17/11/2026: 41 linhas corrompidas (`cam_bad`), nenhum
+  reinício (`cam_rst = 0`) e nenhuma janela sem quadro — a câmera mede bem; o ruído entra no cabo
+  da UART. As colunas `cam_bad` e `cam_rst` e a linha `# cam boot` no
   `STATUS` separam linha corrompida na UART de reinício da câmera por queda de 5 V.
 - Interface web de ajuste (`CAM_WIFI_DEBUG=1`): rede `torrador-cam`, página `http://192.168.4.1/`
   com vídeo ao vivo (porta 81, `/stream`), ROI arrastável, histograma, valores medidos, controles de

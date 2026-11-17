@@ -1,10 +1,9 @@
 // Máquina de Estados Finitos do torrador (RF-06, seção 3.5.3).
 //
 //  IDLE --START--> PREHEAT --CHARGE--> DRYING --BT>=dry_end--> MAILLARD
-//  DRYING: até o turning point (TP) a resistência fica na potência do fim do
-//          pré-aquecimento (HeaterMode::Hold); no TP o SP é re-ancorado na BT medida
-//          e converge para a curva em tp_merge_s. Assim o controle não corta o
-//          aquecimento logo após a carga, quando a BT ainda lê o ar quente.
+//  DRYING: o SP parte da BT no instante da carga e converge para a curva com
+//          constante de tempo charge_tau_s (cai junto com a leitura e depois sobe
+//          com a curva), sem degrau no erro e sem depender de detectar o turning point.
 //  MAILLARD --(armado BT>=fc_arm_temp_c [190 °C] e >=fc_min_pops [2] estalos em fc_window_s [20 s])
 //             ou BT>=fallback ou fim da curva--> DEVELOPMENT
 //  DEVELOPMENT --DTR alvo | cor alvo (L*, ou matiz se L* desativado, por drop_color_hold_s,
@@ -41,14 +40,12 @@ enum class State : uint8_t {
   Fault,
 };
 
-// Hold: manter a última potência aplicada (pré-aquecimento -> turning point).
-enum class HeaterMode : uint8_t { Off, Pid, OpenLoop, Hold };
+enum class HeaterMode : uint8_t { Off, Pid, OpenLoop };
 
 enum class RoastEvent : uint8_t {
   None,
   Start,
   Charge,
-  TurningPoint,        // BT parou de cair após a carga: PID assume, SP re-ancorado
   DryEnd,
   FirstCrack,          // detectado pelo microfone
   FirstCrackFallback,  // marcado por temperatura (detecção falhou)
@@ -102,7 +99,6 @@ struct FsmOutputs {
   float fc_time_s = -1.0f;    // instante do FC (tempo de torra), -1 se não houve
   float dev_time_s = 0.0f;
   float dtr = 0.0f;
-  float tp_time_s = -1.0f;    // instante do TP (tempo de torra), -1 se ainda não houve
   float color_hold_s = 0.0f;  // tempo acumulado com a cor no alvo (com decaimento)
   uint8_t color_hits = 0;     // amostras novas consecutivas com a cor no alvo
 };
@@ -114,12 +110,15 @@ struct FsmConfig {
   float fc_window_s = 20.0f;
   float cool_end_c = 50.0f;
   float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
-  // Turning point (torra de 16/11/2026: BT caiu de 153 para 120,5 °C em 44 s com o SP
-  // em 100-115 °C, e o PID zerou a resistência por 17 s logo após a carga).
-  float tp_min_s = 10.0f;    // não procura o TP antes disso (leitura ainda caindo)
-  float tp_rise_c = 1.0f;    // TP = BT subiu isto acima do mínimo desde a carga
-  float tp_max_s = 90.0f;    // sem TP até aqui: assume o TP (protege contra sensor travado)
-  float tp_merge_s = 90.0f;  // tempo para o SP re-ancorado convergir para a curva
+  // Transição da carga: SP = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s).
+  // Torra de 16/11/2026: com o SP saltando para a curva (100 °C) e a BT lendo 153 °C,
+  // o PID zerou a resistência por 17 s. Torra de 17/11/2026: a detecção do turning
+  // point disparou falsa aos 14 s (a leitura oscila com o ar quente) e o SP saltou de
+  // 104 para 153 °C. Com a exponencial não há detecção nem degrau: no MTMT, com 45 s,
+  // o SP cai de ~155 °C, passa por ~135 °C perto de 60 s e sobe junto com a curva.
+  // 45 s: menor IAE no MTMT/LTLT e com modelo errado na simulação, sem zerar a
+  // resistência após a carga (30 s e 60 s comparados em test_closed_loop).
+  float charge_tau_s = 45.0f;
   // Proteção contra corte precoce por cor (ensaio de 15/11/2026: sombra/reflexo de um
   // quadro gerou DROP por COLOR 5 s após o FC, com DTR = 0,89 %):
   uint8_t color_confirm_samples = 3;  // amostras de 1 Hz seguidas no alvo (fora zera)
@@ -141,9 +140,8 @@ class RoastFsm {
   void enter(State s, FsmOutputs& out, RoastEvent ev);
   void dropTo(FsmOutputs& out, DropReason r);
   void resetColorHold();
-  void markTurningPoint(const FsmInputs& in);
-  // SP da curva com o offset do TP (e sua derivada), no tempo de torra t.
-  float anchoredSetpoint(float t_abs, float t, float* slope) const;
+  // SP da curva somado ao offset da carga, no tempo de torra t.
+  float chargeBlendedSetpoint(float t) const;
   bool updateColorHold(const FsmInputs& in);
 
   FsmConfig cfg_;
@@ -152,10 +150,7 @@ class RoastFsm {
   float t_charge_ = 0.0f;
   float t_fc_ = -1.0f;   // relógio absoluto
   float bt_fc_ = 0.0f;
-  bool tp_done_ = false;
-  float bt_min_ = 0.0f;      // mínimo da BT desde a carga (busca do TP)
-  float t_tp_ = -1.0f;       // relógio absoluto do TP
-  float tp_offset_ = 0.0f;   // BT(TP) - curva(TP), decai até 0 em tp_merge_s
+  float charge_offset_ = 0.0f;  // BT na carga − curva(0), decai com charge_tau_s
   float open_loop_pct_ = 0.0f;
   float dev_time_final_ = 0.0f;
   float roast_time_final_ = 0.0f;

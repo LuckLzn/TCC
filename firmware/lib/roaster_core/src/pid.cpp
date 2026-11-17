@@ -19,12 +19,6 @@ void Pid::reset(float pv) {
   saturated_ = false;
 }
 
-void Pid::resume(float pv) {
-  prev_pv_ = pv;
-  has_prev_ = true;
-  d_ = 0.0f;
-}
-
 float Pid::update(float sp, float pv, float ff) {
   const float e = sp - pv;
   const float ts = cfg_.ts > 0.0f ? cfg_.ts : 1.0f;

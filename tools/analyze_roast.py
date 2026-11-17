@@ -56,6 +56,16 @@ def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = No
         "drop_reason": (df.loc[df["t"] == t_drop_abs, "drop"].iloc[0] if t_drop_abs is not None else None),
         "drop_bt_c": float(df.loc[df["t"] == t_drop_abs, "bt"].iloc[0]) if t_drop_abs is not None else None,
     }
+    # Turning point: mínimo da BT entre a carga e o fim da secagem. Calculado depois da
+    # torra porque a leitura oscila logo após a carga (17/11/2026: subiu 4 °C e voltou
+    # a cair 19 °C), o que torna a detecção em tempo real pouco confiável.
+    t_dry = event_time(df, "DRY_END")
+    drying = df[(df["t"] >= t_charge) & ((df["t"] <= t_dry) if t_dry is not None else
+                                         (df["state"] == "DRYING"))]
+    if len(drying):
+        i_tp = drying["bt"].idxmin()
+        out["tp_time_s"] = float(drying.loc[i_tp, "t"] - t_charge)
+        out["tp_bt_c"] = float(drying.loc[i_tp, "bt"])
     if out["fc_time_s"] is not None and out["drop_time_s"]:
         dev = out["drop_time_s"] - out["fc_time_s"]
         out["dev_time_s"] = dev

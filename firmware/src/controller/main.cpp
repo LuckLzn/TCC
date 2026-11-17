@@ -124,8 +124,7 @@ void controlTask(void*) {
   bool crack_armed = false;
   uint32_t fan_on_since_ms = 0;
   uint32_t last_cam_ms = 0;  // carimbo da última linha $CAM entregue à FSM
-  float u_pid_last = 0.0f;   // última saída do PID (pré-aquecimento -> potência do Hold)
-  float u_hold = 0.0f;       // potência mantida da carga até o turning point
+  float u_pid_last = 0.0f;   // última saída do PID (aprendizado do ganho do pré-aquecimento)
   float sp_last = 0.0f, bt_last = 0.0f;
 
   TickType_t last_wake = xTaskGetTickCount();
@@ -294,8 +293,6 @@ void controlTask(void*) {
 
     // 6) Lei de controle
     if (o.event == RoastEvent::Charge) {
-      // Potência do fim do pré-aquecimento, mantida até o turning point.
-      u_hold = u_pid_last;
       // Reaprende o ganho da câmara vazia se o pré-aquecimento estava assentado.
       if (u_pid_last > 5.0f && u_pid_last < 95.0f && fabsf(sp_last - bt_last) <= 1.5f) {
         const float k_new = (bt_last - model.t_amb) / u_pid_last;
@@ -308,18 +305,14 @@ void controlTask(void*) {
     }
     float u = 0.0f;
     if (o.heater == HeaterMode::Pid) {
-      if (prev_mode == HeaterMode::Hold)
-        pid.resume(bt);  // a integral do pré-aquecimento segue para a torra
-      else if (prev_mode != HeaterMode::Pid)
-        pid.reset(bt);
+      // PREHEAT -> DRYING não reinicia o PID: a integral do pré-aquecimento segue.
+      if (prev_mode != HeaterMode::Pid) pid.reset(bt);
       FopdtModel m = model;
       if (o.state == State::Preheat && preheat_k > 0.0f) m.k = preheat_k;  // câmara vazia
       u = pid.update(o.sp_c, bt, fopdtFeedforward(m, o.sp_c, o.sp_slope_c_per_s));
       u_pid_last = u;
     } else if (o.heater == HeaterMode::OpenLoop) {
       u = o.open_loop_pct;
-    } else if (o.heater == HeaterMode::Hold) {
-      u = u_hold;
     }
     prev_mode = o.heater;
     sp_last = o.sp_c;
@@ -367,7 +360,7 @@ void controlTask(void*) {
       g_tel.t_ms = now;
       g_tel.state = o.state;
       g_tel.bt = bt;
-      g_tel.sp = (o.heater == HeaterMode::Pid || o.heater == HeaterMode::Hold) ? o.sp_c : 0.0f;
+      g_tel.sp = o.heater == HeaterMode::Pid ? o.sp_c : 0.0f;
       g_tel.ror = ror.rorPerMin();
       g_tel.heater = u;
       g_tel.fan = fan_pct;

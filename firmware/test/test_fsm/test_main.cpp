@@ -1,5 +1,7 @@
 #include <unity.h>
 
+#include <cmath>
+
 #include "default_profiles.h"
 #include "fsm.h"
 
@@ -51,7 +53,7 @@ void test_full_roast_with_acoustic_first_crack() {
   o = h.tick();
   TEST_ASSERT_TRUE(o.state == State::Drying);
   TEST_ASSERT_TRUE(o.event == RoastEvent::Charge);
-  TEST_ASSERT_EQUAL_FLOAT(profile_mtmt().points[0].bt_c, o.sp_c);  // SP(0) do MTMT
+  TEST_ASSERT_EQUAL_FLOAT(80.0f, o.sp_c);  // SP parte da BT na carga, sem degrau
   const float t_charge = h.t - 1.0f;
 
   for (int i = 0; i < 100; ++i) h.tick();
@@ -354,79 +356,67 @@ void test_color_min_dtr_lock() {
   TEST_ASSERT_TRUE(o.dtr < 0.01f);
 }
 
-// Torra de 16/11/2026: após a carga a BT (ar quente) caiu de 153 para 120,5 °C em
-// 44 s. Até o TP a potência do pré-aquecimento é mantida (Hold); no TP o SP parte da
-// BT medida e converge para a curva em tp_merge_s, sem degrau no erro.
-void test_turning_point_hold_and_anchor() {
+// Carga: o SP parte da BT medida (sem degrau) e converge para a curva com
+// charge_tau_s. A leitura oscilando depois da carga (torra de 17/11/2026: 151,75 ->
+// 155,75 -> 136,75 °C) não mexe no SP: não há detecção de turning point.
+void test_charge_blend_starts_at_bt_and_converges() {
   Harness h;
   h.in.cmd_start = true;
   h.tick();
-  h.in.bt_c = 153.0f;
+  h.in.bt_c = 155.25f;
   h.in.cmd_charge = true;
   FsmOutputs o = h.tick();
   const float t_charge = h.t - 1.0f;
-  TEST_ASSERT_TRUE(o.state == State::Drying);
-  TEST_ASSERT_TRUE(o.heater == HeaterMode::Hold);
-  TEST_ASSERT_TRUE(o.tp_time_s < 0.0f);
-  // Queda de 1 °C/s até 120,5 °C e estabilização: segue em Hold.
-  float bt = 153.0f;
-  while (h.t - t_charge < 44.0f) {
-    bt = bt > 121.0f ? bt - 1.0f : 120.5f;
-    h.in.bt_c = bt;
-    o = h.tick();
-    TEST_ASSERT_TRUE(o.heater == HeaterMode::Hold);
-    TEST_ASSERT_TRUE(o.event == RoastEvent::None);
-  }
-  h.in.bt_c = 121.0f;  // +0,5 °C: ainda não é TP (tp_rise_c = 1)
-  TEST_ASSERT_TRUE(h.tick().heater == HeaterMode::Hold);
-  h.in.bt_c = 121.5f;
-  o = h.tick();
-  TEST_ASSERT_TRUE(o.event == RoastEvent::TurningPoint);
-  TEST_ASSERT_TRUE(o.heater == HeaterMode::Pid);
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 121.5f, o.sp_c);  // SP = BT no TP: erro zero
-  const float tp = o.tp_time_s;
-  TEST_ASSERT_FLOAT_WITHIN(1.0f, 46.0f, tp);
   const Profile mt = profile_mtmt();
-  // O offset decai linearmente: na metade de tp_merge_s vale metade.
-  const float off = 121.5f - mt.setpoint(tp);
-  while (o.roast_time_s < tp + 45.0f) o = h.tick();
-  TEST_ASSERT_FLOAT_WITHIN(0.05f, mt.setpoint(o.roast_time_s) + 0.5f * off, o.sp_c);
-  TEST_ASSERT_FLOAT_WITHIN(1e-3f, mt.setpointSlope(o.roast_time_s) - off / 90.0f,
-                           o.sp_slope_c_per_s);
-  // Depois de tp_merge_s o SP volta a ser a curva.
-  while (h.t - t_charge < tp + 95.0f) o = h.tick();
-  TEST_ASSERT_FLOAT_WITHIN(1e-3f, mt.setpoint(o.roast_time_s), o.sp_c);
-  TEST_ASSERT_FLOAT_WITHIN(1e-4f, mt.setpointSlope(o.roast_time_s), o.sp_slope_c_per_s);
+  const float off = 155.25f - mt.setpoint(0.0f);
+  const float tau = FsmConfig().charge_tau_s;
+  TEST_ASSERT_TRUE(o.event == RoastEvent::Charge);
+  TEST_ASSERT_TRUE(o.heater == HeaterMode::Pid);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 155.25f, o.sp_c);  // sem degrau no erro
+  // Feedforward só com a inclinação da curva (a queda da leitura não corta a resistência).
+  TEST_ASSERT_FLOAT_WITHIN(1e-5f, mt.setpointSlope(0.0f), o.sp_slope_c_per_s);
+  const float log_bt[] = {155.25f, 154.25f, 153.5f, 152.5f, 151.75f, 152.25f, 153.25f,
+                          155.5f,  155.75f, 154.0f, 150.0f, 146.5f,  141.5f,  136.75f};
+  float prev_sp = o.sp_c, sp_min = o.sp_c, t_min = 0.0f, sp60 = 0.0f;
+  int i = 0;
+  while (h.t - t_charge < 8.0f * tau + 2.0f) {
+    h.in.bt_c = log_bt[i < 13 ? i : 13];
+    ++i;
+    o = h.tick();
+    const float t = o.roast_time_s;
+    // após 8·tau o resto (< 0,04 % do offset) é cortado
+    TEST_ASSERT_FLOAT_WITHIN(0.05f, mt.setpoint(t) + off * expf(-t / tau), o.sp_c);
+    TEST_ASSERT_TRUE(fabsf(o.sp_c - prev_sp) < 2.0f);  // nunca salta
+    if (o.sp_c < sp_min) {
+      sp_min = o.sp_c;
+      t_min = t;
+    }
+    if (fabsf(t - 60.0f) < 0.5f) sp60 = o.sp_c;
+    prev_sp = o.sp_c;
+  }
+  // Cai e depois sobe com a curva (MTMT, tau = 45 s: mínimo ~135 °C perto de 60 s).
+  TEST_ASSERT_TRUE(t_min > 20.0f && t_min < 120.0f);
+  TEST_ASSERT_TRUE(sp_min < 155.25f - 15.0f);
+  TEST_ASSERT_TRUE(o.sp_c > sp60);
+  TEST_ASSERT_FLOAT_WITHIN(0.05f, mt.setpoint(o.roast_time_s), o.sp_c);  // já é a curva
 }
 
-// Sem TP detectável (sensor parado), a FSM assume o TP em tp_max_s; se a BT já passar do
-// fim da secagem, o TP é marcado junto com o DRY_END.
-void test_turning_point_timeout_and_dry_end() {
+// BT abaixo da curva na carga: o SP parte dela e sobe até a curva, sem tranco.
+void test_charge_blend_from_below_curve() {
   Harness h;
   h.in.cmd_start = true;
   h.tick();
+  h.in.bt_c = 80.0f;
   h.in.cmd_charge = true;
-  h.in.bt_c = 100.0f;
   FsmOutputs o = h.tick();
-  const float t_charge = h.t - 1.0f;
-  while (h.t - t_charge < 90.0f) {
-    o = h.tick();
-    TEST_ASSERT_TRUE(o.heater == HeaterMode::Hold);
-  }
-  o = h.tick();
-  TEST_ASSERT_TRUE(o.event == RoastEvent::TurningPoint);
-  TEST_ASSERT_FLOAT_WITHIN(0.5f, 90.0f, o.tp_time_s);
-
-  Harness h2;
-  h2.in.cmd_start = true;
-  h2.tick();
-  h2.in.cmd_charge = true;
-  h2.tick();
-  h2.in.bt_c = 170.0f;
-  o = h2.tick();
-  TEST_ASSERT_TRUE(o.event == RoastEvent::DryEnd);
-  TEST_ASSERT_TRUE(o.heater == HeaterMode::Pid);
-  TEST_ASSERT_TRUE(o.tp_time_s >= 0.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 80.0f, o.sp_c);
+  for (int i = 0; i < 30; ++i) o = h.tick();
+  const Profile mt = profile_mtmt();
+  const float t = o.roast_time_s;
+  const float tau = FsmConfig().charge_tau_s;
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, mt.setpoint(t) + (80.0f - mt.setpoint(0.0f)) * expf(-t / tau),
+                           o.sp_c);
+  TEST_ASSERT_TRUE(o.sp_c < mt.setpoint(t));
 }
 
 void test_fault_from_any_state_and_reset() {
@@ -486,8 +476,8 @@ int main(int, char**) {
   RUN_TEST(test_color_requires_consecutive_samples);
   RUN_TEST(test_color_min_dtr_lock);
   RUN_TEST(test_color_hold_paused_on_repeated_reading);
-  RUN_TEST(test_turning_point_hold_and_anchor);
-  RUN_TEST(test_turning_point_timeout_and_dry_end);
+  RUN_TEST(test_charge_blend_starts_at_bt_and_converges);
+  RUN_TEST(test_charge_blend_from_below_curve);
   RUN_TEST(test_fault_from_any_state_and_reset);
   RUN_TEST(test_step_test_manual_and_abort);
   RUN_TEST(test_invalid_profile_does_not_start);

@@ -81,6 +81,7 @@ def test_analyze_camera_diagnostics(tmp_path):
     assert r["cam_frame_nok_s"] == 3
     assert r["cam_link_gap_s"] == 0
     assert r["cam_resets"] == 1 and r["cam_bad_lines"] == 2
+    assert r["tp_time_s"] is not None and r["tp_bt_c"] == min(df.loc[df["state"] == "DRYING", "bt"])
     assert r["final_hue"] == 25.0  # janela repetida (hue=99) fica fora da cor final
 
 

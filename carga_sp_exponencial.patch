@@ -1,0 +1,675 @@
+diff --git a/docs/arquitetura.md b/docs/arquitetura.md
+index 5c40b9b..fd85b86 100644
+--- a/docs/arquitetura.md
++++ b/docs/arquitetura.md
+@@ -114,17 +114,22 @@ stateDiagram-v2
+ - O arme do detector acústico é **travado** (latch) na `MAILLARD`: oscilações de ±1 °C em torno de
+   190 °C não zeram a contagem. Estalos recebidos antes do arme são descartados.
+ 
+-### Turning point: potência mantida e SP re-ancorado
+-
+-Logo após a carga a BT ainda lê o ar quente e cai até o turning point (TP). Na torra de
+-16/11/2026 ela foi de 153 para 120,5 °C em 44 s, enquanto a curva pedia 100-115 °C: com erro
+-negativo, o PID zerou a resistência por 17 s justamente quando os grãos frios precisavam de calor.
+-
+-Agora, da carga até o TP, a resistência fica na potência do fim do pré-aquecimento
+-(`HeaterMode::Hold`). O TP é a BT subir `tp_rise_c` (1 °C) acima do mínimo, depois de `tp_min_s`
+-(10 s), ou `tp_max_s` (90 s) sem TP. No TP o PID assume com a integral do pré-aquecimento e o SP
+-parte da BT medida: `SP = curva(t) + (BT_TP − curva(t_TP))·(1 − (t − t_TP)/tp_merge_s)`, que
+-converge para a curva em `tp_merge_s` (90 s). O evento `TP` aparece no log.
++### Transição da carga: SP parte da BT e converge para a curva
++
++Logo após a carga a BT ainda lê o ar quente e cai enquanto os grãos frios absorvem calor.
++`SP(t) = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s)`, com `charge_tau_s` = 45 s:
++o SP começa na BT medida (erro zero, sem degrau), cai junto com a leitura e sobe com a curva.
++No MTMT, carregando a 155 °C, ele passa por ~135 °C perto de 60 s e coincide com a curva
++depois de ~3 min. O feedforward usa só a inclinação da curva: a queda da leitura vem dos grãos,
++não de menos potência pedida.
++
++Histórico: na torra de 16/11/2026 o SP saltava para a curva (100 °C) com a BT em 153 °C e o PID
++zerou a resistência por 17 s. Na de 17/11/2026 a versão com detecção de turning point disparou
++aos 14 s (a leitura subiu 4 °C e depois caiu 19 °C, até 136,75 °C aos 107 s) e o SP saltou de
++104 para 153 °C. A exponencial não depende de detectar nada; o turning point passou a ser
++calculado na análise (`tp_time_s`, `tp_bt_c` em `analyze_roast.py`: mínimo da BT entre CHARGE
++e DRY_END). Na simulação (`test_closed_loop`), τ = 45 s foi o melhor compromisso entre 20, 30,
++45 e 60 s, sem zerar a resistência após a carga.
+ 
+ ### Por que re-ancorar o SP no first crack
+ 
+@@ -229,7 +234,9 @@ zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
+   vazia isolada não derruba `cam_ok`.
+ - Na torra de 16/11/2026 faltaram leituras em 24,7 % dos segundos com o soprador ligado e em 0,4 %
+   com ele desligado (pior no resfriamento, soprador a 100 %): o problema é elétrico, ligado ao motor
+-  do soprador, e não de configuração. As colunas `cam_bad` e `cam_rst` e a linha `# cam boot` no
++  do soprador, e não de configuração. Na de 17/11/2026: 41 linhas corrompidas (`cam_bad`), nenhum
++  reinício (`cam_rst = 0`) e nenhuma janela sem quadro — a câmera mede bem; o ruído entra no cabo
++  da UART. As colunas `cam_bad` e `cam_rst` e a linha `# cam boot` no
+   `STATUS` separam linha corrompida na UART de reinício da câmera por queda de 5 V.
+ - Interface web de ajuste (`CAM_WIFI_DEBUG=1`): rede `torrador-cam`, página `http://192.168.4.1/`
+   com vídeo ao vivo (porta 81, `/stream`), ROI arrastável, histograma, valores medidos, controles de
+diff --git a/firmware/lib/roaster_core/src/fsm.cpp b/firmware/lib/roaster_core/src/fsm.cpp
+index 564de98..52b1bc4 100644
+--- a/firmware/lib/roaster_core/src/fsm.cpp
++++ b/firmware/lib/roaster_core/src/fsm.cpp
+@@ -1,5 +1,7 @@
+ #include "fsm.h"
+ 
++#include <cmath>
++
+ namespace roaster {
+ 
+ const char* stateName(State s) {
+@@ -23,7 +25,6 @@ const char* eventName(RoastEvent e) {
+     case RoastEvent::None: return "";
+     case RoastEvent::Start: return "START";
+     case RoastEvent::Charge: return "CHARGE";
+-    case RoastEvent::TurningPoint: return "TP";
+     case RoastEvent::DryEnd: return "DRY_END";
+     case RoastEvent::FirstCrack: return "FC";
+     case RoastEvent::FirstCrackFallback: return "FC_FALLBACK";
+@@ -62,24 +63,11 @@ void RoastFsm::dropTo(FsmOutputs& out, DropReason r) {
+   enter(State::Cooling, out, r == DropReason::Abort ? RoastEvent::None : RoastEvent::Drop);
+ }
+ 
+-void RoastFsm::markTurningPoint(const FsmInputs& in) {
+-  tp_done_ = true;
+-  t_tp_ = in.t_s;
+-  tp_offset_ = in.bt_c - profile_.setpoint(in.t_s - t_charge_);
+-}
+-
+-float RoastFsm::anchoredSetpoint(float t_abs, float t, float* slope) const {
++float RoastFsm::chargeBlendedSetpoint(float t) const {
+   float sp = profile_.setpoint(t);
+-  float ds = profile_.setpointSlope(t);
+-  if (tp_done_ && cfg_.tp_merge_s > 0.0f) {
+-    const float since = t_abs - t_tp_;
+-    if (since < cfg_.tp_merge_s) {
+-      const float w = 1.0f - (since > 0.0f ? since : 0.0f) / cfg_.tp_merge_s;
+-      sp += tp_offset_ * w;
+-      ds -= tp_offset_ / cfg_.tp_merge_s;
+-    }
+-  }
+-  if (slope) *slope = ds;
++  // Depois de 8 constantes de tempo o resto (< 0,04 %) é desprezível.
++  if (cfg_.charge_tau_s > 0.0f && t < 8.0f * cfg_.charge_tau_s)
++    sp += charge_offset_ * expf(-(t > 0.0f ? t : 0.0f) / cfg_.charge_tau_s);
+   return sp;
+ }
+ 
+@@ -153,9 +141,7 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
+       case State::Done:
+         if (in.cmd_start && profile_.valid()) {
+           t_fc_ = -1.0f;
+-          t_tp_ = -1.0f;
+-          tp_done_ = false;
+-          tp_offset_ = 0.0f;
++          charge_offset_ = 0.0f;
+           fc_armed_ = false;
+           resetColorHold();
+           drop_reason_ = DropReason::None;
+@@ -175,30 +161,18 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
+       case State::Preheat:
+         if (in.cmd_charge) {
+           t_charge_ = in.t_s;
+-          tp_done_ = false;
+-          t_tp_ = -1.0f;
+-          tp_offset_ = 0.0f;
+-          bt_min_ = in.bt_c;
++          charge_offset_ = in.bt_c - profile_.setpoint(0.0f);
+           enter(State::Drying, out, RoastEvent::Charge);
+         }
+         break;
+ 
+-      case State::Drying: {
+-        const float since_charge = in.t_s - t_charge_;
+-        if (!tp_done_ && in.bt_c < bt_min_) bt_min_ = in.bt_c;
++      case State::Drying:
+         if (in.cmd_drop) {
+           dropTo(out, DropReason::Manual);
+         } else if (in.bt_c >= profile_.dry_end_temp_c) {
+-          if (!tp_done_) markTurningPoint(in);  // BT já alta: sem fase de espera
+           enter(State::Maillard, out, RoastEvent::DryEnd);
+-        } else if (!tp_done_ && ((since_charge >= cfg_.tp_min_s &&
+-                                  in.bt_c >= bt_min_ + cfg_.tp_rise_c) ||
+-                                 since_charge >= cfg_.tp_max_s)) {
+-          markTurningPoint(in);
+-          out.event = RoastEvent::TurningPoint;
+         }
+         break;
+-      }
+ 
+       case State::Maillard: {
+         if (in.bt_c >= profile_.fc_arm_temp_c) fc_armed_ = true;  // latch
+@@ -277,9 +251,12 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
+     case State::Drying:
+     case State::Maillard: {
+       const float t = in.t_s - t_charge_;
+-      // Até o TP: potência do pré-aquecimento mantida; o SP mostrado é a curva.
+-      out.heater = tp_done_ ? HeaterMode::Pid : HeaterMode::Hold;
+-      out.sp_c = anchoredSetpoint(in.t_s, t, &out.sp_slope_c_per_s);
++      out.heater = HeaterMode::Pid;
++      out.sp_c = chargeBlendedSetpoint(t);
++      // O feedforward usa só a inclinação da curva: a queda da leitura após a carga
++      // vem dos grãos frios, não de menos potência pedida. Somar a derivada do offset
++      // (negativa) cortaria a resistência justamente na carga.
++      out.sp_slope_c_per_s = profile_.setpointSlope(t);
+       out.fan_pct = profile_.fan_roast_pct;
+       out.crack_armed = state_ == State::Maillard && fc_armed_;
+       out.roast_time_s = t;
+@@ -328,7 +305,6 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
+   }
+ 
+   if (t_fc_ >= 0.0f) out.fc_time_s = t_fc_ - t_charge_;
+-  if (t_tp_ >= 0.0f) out.tp_time_s = t_tp_ - t_charge_;
+   if (out.roast_time_s > 0.0f) out.dtr = out.dev_time_s / out.roast_time_s;
+   return out;
+ }
+diff --git a/firmware/lib/roaster_core/src/fsm.h b/firmware/lib/roaster_core/src/fsm.h
+index eeabf6c..49cbbc3 100644
+--- a/firmware/lib/roaster_core/src/fsm.h
++++ b/firmware/lib/roaster_core/src/fsm.h
+@@ -1,10 +1,9 @@
+ // Máquina de Estados Finitos do torrador (RF-06, seção 3.5.3).
+ //
+ //  IDLE --START--> PREHEAT --CHARGE--> DRYING --BT>=dry_end--> MAILLARD
+-//  DRYING: até o turning point (TP) a resistência fica na potência do fim do
+-//          pré-aquecimento (HeaterMode::Hold); no TP o SP é re-ancorado na BT medida
+-//          e converge para a curva em tp_merge_s. Assim o controle não corta o
+-//          aquecimento logo após a carga, quando a BT ainda lê o ar quente.
++//  DRYING: o SP parte da BT no instante da carga e converge para a curva com
++//          constante de tempo charge_tau_s (cai junto com a leitura e depois sobe
++//          com a curva), sem degrau no erro e sem depender de detectar o turning point.
+ //  MAILLARD --(armado BT>=fc_arm_temp_c [190 °C] e >=fc_min_pops [2] estalos em fc_window_s [20 s])
+ //             ou BT>=fallback ou fim da curva--> DEVELOPMENT
+ //  DEVELOPMENT --DTR alvo | cor alvo (L*, ou matiz se L* desativado, por drop_color_hold_s,
+@@ -41,14 +40,12 @@ enum class State : uint8_t {
+   Fault,
+ };
+ 
+-// Hold: manter a última potência aplicada (pré-aquecimento -> turning point).
+-enum class HeaterMode : uint8_t { Off, Pid, OpenLoop, Hold };
++enum class HeaterMode : uint8_t { Off, Pid, OpenLoop };
+ 
+ enum class RoastEvent : uint8_t {
+   None,
+   Start,
+   Charge,
+-  TurningPoint,        // BT parou de cair após a carga: PID assume, SP re-ancorado
+   DryEnd,
+   FirstCrack,          // detectado pelo microfone
+   FirstCrackFallback,  // marcado por temperatura (detecção falhou)
+@@ -102,7 +99,6 @@ struct FsmOutputs {
+   float fc_time_s = -1.0f;    // instante do FC (tempo de torra), -1 se não houve
+   float dev_time_s = 0.0f;
+   float dtr = 0.0f;
+-  float tp_time_s = -1.0f;    // instante do TP (tempo de torra), -1 se ainda não houve
+   float color_hold_s = 0.0f;  // tempo acumulado com a cor no alvo (com decaimento)
+   uint8_t color_hits = 0;     // amostras novas consecutivas com a cor no alvo
+ };
+@@ -114,12 +110,15 @@ struct FsmConfig {
+   float fc_window_s = 20.0f;
+   float cool_end_c = 50.0f;
+   float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
+-  // Turning point (torra de 16/11/2026: BT caiu de 153 para 120,5 °C em 44 s com o SP
+-  // em 100-115 °C, e o PID zerou a resistência por 17 s logo após a carga).
+-  float tp_min_s = 10.0f;    // não procura o TP antes disso (leitura ainda caindo)
+-  float tp_rise_c = 1.0f;    // TP = BT subiu isto acima do mínimo desde a carga
+-  float tp_max_s = 90.0f;    // sem TP até aqui: assume o TP (protege contra sensor travado)
+-  float tp_merge_s = 90.0f;  // tempo para o SP re-ancorado convergir para a curva
++  // Transição da carga: SP = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s).
++  // Torra de 16/11/2026: com o SP saltando para a curva (100 °C) e a BT lendo 153 °C,
++  // o PID zerou a resistência por 17 s. Torra de 17/11/2026: a detecção do turning
++  // point disparou falsa aos 14 s (a leitura oscila com o ar quente) e o SP saltou de
++  // 104 para 153 °C. Com a exponencial não há detecção nem degrau: no MTMT, com 45 s,
++  // o SP cai de ~155 °C, passa por ~135 °C perto de 60 s e sobe junto com a curva.
++  // 45 s: menor IAE no MTMT/LTLT e com modelo errado na simulação, sem zerar a
++  // resistência após a carga (30 s e 60 s comparados em test_closed_loop).
++  float charge_tau_s = 45.0f;
+   // Proteção contra corte precoce por cor (ensaio de 15/11/2026: sombra/reflexo de um
+   // quadro gerou DROP por COLOR 5 s após o FC, com DTR = 0,89 %):
+   uint8_t color_confirm_samples = 3;  // amostras de 1 Hz seguidas no alvo (fora zera)
+@@ -141,9 +140,8 @@ class RoastFsm {
+   void enter(State s, FsmOutputs& out, RoastEvent ev);
+   void dropTo(FsmOutputs& out, DropReason r);
+   void resetColorHold();
+-  void markTurningPoint(const FsmInputs& in);
+-  // SP da curva com o offset do TP (e sua derivada), no tempo de torra t.
+-  float anchoredSetpoint(float t_abs, float t, float* slope) const;
++  // SP da curva somado ao offset da carga, no tempo de torra t.
++  float chargeBlendedSetpoint(float t) const;
+   bool updateColorHold(const FsmInputs& in);
+ 
+   FsmConfig cfg_;
+@@ -152,10 +150,7 @@ class RoastFsm {
+   float t_charge_ = 0.0f;
+   float t_fc_ = -1.0f;   // relógio absoluto
+   float bt_fc_ = 0.0f;
+-  bool tp_done_ = false;
+-  float bt_min_ = 0.0f;      // mínimo da BT desde a carga (busca do TP)
+-  float t_tp_ = -1.0f;       // relógio absoluto do TP
+-  float tp_offset_ = 0.0f;   // BT(TP) - curva(TP), decai até 0 em tp_merge_s
++  float charge_offset_ = 0.0f;  // BT na carga − curva(0), decai com charge_tau_s
+   float open_loop_pct_ = 0.0f;
+   float dev_time_final_ = 0.0f;
+   float roast_time_final_ = 0.0f;
+diff --git a/firmware/lib/roaster_core/src/pid.cpp b/firmware/lib/roaster_core/src/pid.cpp
+index ae2aed4..61ffbe8 100644
+--- a/firmware/lib/roaster_core/src/pid.cpp
++++ b/firmware/lib/roaster_core/src/pid.cpp
+@@ -19,12 +19,6 @@ void Pid::reset(float pv) {
+   saturated_ = false;
+ }
+ 
+-void Pid::resume(float pv) {
+-  prev_pv_ = pv;
+-  has_prev_ = true;
+-  d_ = 0.0f;
+-}
+-
+ float Pid::update(float sp, float pv, float ff) {
+   const float e = sp - pv;
+   const float ts = cfg_.ts > 0.0f ? cfg_.ts : 1.0f;
+diff --git a/firmware/lib/roaster_core/src/pid.h b/firmware/lib/roaster_core/src/pid.h
+index 5c3158e..1e5341a 100644
+--- a/firmware/lib/roaster_core/src/pid.h
++++ b/firmware/lib/roaster_core/src/pid.h
+@@ -31,9 +31,6 @@ class Pid {
+ 
+   // Zera integral/derivada. pv: medição atual (evita pico de derivada no 1º passo).
+   void reset(float pv);
+-  // Retoma o controle após um intervalo sem update() (ex.: potência mantida até o
+-  // turning point): preserva a integral e só ressincroniza a medição da derivada.
+-  void resume(float pv);
+ 
+   // Executa um passo. ff: feedforward em % (0 se não usado). Retorna u(k) saturado.
+   float update(float sp, float pv, float ff = 0.0f);
+diff --git a/firmware/src/controller/main.cpp b/firmware/src/controller/main.cpp
+index 0de167b..3d1586b 100644
+--- a/firmware/src/controller/main.cpp
++++ b/firmware/src/controller/main.cpp
+@@ -124,8 +124,7 @@ void controlTask(void*) {
+   bool crack_armed = false;
+   uint32_t fan_on_since_ms = 0;
+   uint32_t last_cam_ms = 0;  // carimbo da última linha $CAM entregue à FSM
+-  float u_pid_last = 0.0f;   // última saída do PID (pré-aquecimento -> potência do Hold)
+-  float u_hold = 0.0f;       // potência mantida da carga até o turning point
++  float u_pid_last = 0.0f;   // última saída do PID (aprendizado do ganho do pré-aquecimento)
+   float sp_last = 0.0f, bt_last = 0.0f;
+ 
+   TickType_t last_wake = xTaskGetTickCount();
+@@ -294,8 +293,6 @@ void controlTask(void*) {
+ 
+     // 6) Lei de controle
+     if (o.event == RoastEvent::Charge) {
+-      // Potência do fim do pré-aquecimento, mantida até o turning point.
+-      u_hold = u_pid_last;
+       // Reaprende o ganho da câmara vazia se o pré-aquecimento estava assentado.
+       if (u_pid_last > 5.0f && u_pid_last < 95.0f && fabsf(sp_last - bt_last) <= 1.5f) {
+         const float k_new = (bt_last - model.t_amb) / u_pid_last;
+@@ -308,18 +305,14 @@ void controlTask(void*) {
+     }
+     float u = 0.0f;
+     if (o.heater == HeaterMode::Pid) {
+-      if (prev_mode == HeaterMode::Hold)
+-        pid.resume(bt);  // a integral do pré-aquecimento segue para a torra
+-      else if (prev_mode != HeaterMode::Pid)
+-        pid.reset(bt);
++      // PREHEAT -> DRYING não reinicia o PID: a integral do pré-aquecimento segue.
++      if (prev_mode != HeaterMode::Pid) pid.reset(bt);
+       FopdtModel m = model;
+       if (o.state == State::Preheat && preheat_k > 0.0f) m.k = preheat_k;  // câmara vazia
+       u = pid.update(o.sp_c, bt, fopdtFeedforward(m, o.sp_c, o.sp_slope_c_per_s));
+       u_pid_last = u;
+     } else if (o.heater == HeaterMode::OpenLoop) {
+       u = o.open_loop_pct;
+-    } else if (o.heater == HeaterMode::Hold) {
+-      u = u_hold;
+     }
+     prev_mode = o.heater;
+     sp_last = o.sp_c;
+@@ -367,7 +360,7 @@ void controlTask(void*) {
+       g_tel.t_ms = now;
+       g_tel.state = o.state;
+       g_tel.bt = bt;
+-      g_tel.sp = (o.heater == HeaterMode::Pid || o.heater == HeaterMode::Hold) ? o.sp_c : 0.0f;
++      g_tel.sp = o.heater == HeaterMode::Pid ? o.sp_c : 0.0f;
+       g_tel.ror = ror.rorPerMin();
+       g_tel.heater = u;
+       g_tel.fan = fan_pct;
+diff --git a/firmware/test/test_closed_loop/test_main.cpp b/firmware/test/test_closed_loop/test_main.cpp
+index 79a8318..fbdcaaf 100644
+--- a/firmware/test/test_closed_loop/test_main.cpp
++++ b/firmware/test/test_closed_loop/test_main.cpp
+@@ -43,15 +43,16 @@ struct RunResult {
+   float dtr = 0.0f;
+   float fc_time = -1.0f;
+   int events = 0;
+-  float tp_time = -1.0f;
+   float u_charge = 0.0f;     // potência no instante da carga
+-  float u_min_hold = 1e9f;   // menor potência entre a carga e o TP
++  float u_min_30s = 1e9f;    // menor potência nos primeiros 30 s após a carga
++  float sp_jump_max = 0.0f;  // maior variação do SP entre dois ciclos da torra
+ };
+ 
+-// bean_sink > 0: em vez de derrubar a leitura para 80 °C, a BT parte do ar quente e cai
+-// pelo calor absorvido pelos grãos (decai em 30 s), como na torra de 16/11/2026.
++// Carga: a BT parte do ar quente e cai pelo calor absorvido pelos grãos (bean_sink,
++// decai em 30 s), como nas torras de 16 e 17/11/2026 — a leitura nunca salta.
++// bean_sink = 0 reproduz o modelo antigo (leitura derrubada para 80 °C num passo).
+ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau, float plant_theta,
+-                          bool cracks_audible = true, float bean_sink = 0.0f) {
++                          bool cracks_audible = true, float bean_sink = 90.0f) {
+   // Modelo "identificado" (usado pelo feedforward e pela sintonia).
+   FopdtModel model;
+   model.k = 2.6f;
+@@ -74,6 +75,7 @@ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau
+ 
+   RunResult r;
+   HeaterMode prev_mode = HeaterMode::Off;
++  float sp_prev = 0.0f;
+   float u = 0.0f;
+   int err_n = 0;
+   float next_pop = -1.0f;
+@@ -95,29 +97,26 @@ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau
+       r.u_charge = u;
+       if (bean_sink <= 0.0f) plant.temp = 80.0f;  // grãos frios derrubam a leitura
+     }
+-    if (o.event == RoastEvent::TurningPoint) r.tp_time = o.tp_time_s;
+     plant.sink = (bean_sink > 0.0f && o.roast_time_s > 0.0f && o.state == State::Drying)
+                      ? bean_sink * expf(-o.roast_time_s / 30.0f)
+                      : 0.0f;
+     if (o.event == RoastEvent::FirstCrack) r.fc_acoustic = true;
+ 
+     if (o.heater == HeaterMode::Pid) {
+-      if (prev_mode == HeaterMode::Hold)
+-        pid.resume(bt);  // a integral do pré-aquecimento segue para a torra
+-      else if (prev_mode != HeaterMode::Pid)
+-        pid.reset(bt);
++      if (prev_mode != HeaterMode::Pid) pid.reset(bt);
+       const float ff = fopdtFeedforward(model, o.sp_c, o.sp_slope_c_per_s);
+       u = pid.update(o.sp_c, bt, ff);
+     } else if (o.heater == HeaterMode::OpenLoop) {
+       u = o.open_loop_pct;
+-    } else if (o.heater == HeaterMode::Hold) {
+-      // mantém a potência do fim do pré-aquecimento até o turning point
+     } else {
+       u = 0.0f;
+     }
+     prev_mode = o.heater;
+-    if (o.state == State::Drying && o.heater == HeaterMode::Hold && u < r.u_min_hold)
+-      r.u_min_hold = u;
++    if (o.state == State::Drying && o.roast_time_s <= 30.0f && u < r.u_min_30s) r.u_min_30s = u;
++    if ((o.state == State::Drying || o.state == State::Maillard) && o.event != RoastEvent::Charge &&
++        fabsf(o.sp_c - sp_prev) > r.sp_jump_max)
++      r.sp_jump_max = fabsf(o.sp_c - sp_prev);
++    sp_prev = o.sp_c;
+ 
+     // Critério de rastreamento: fase de torra, após o transitório da carga (60 s).
+     const bool tracking = (o.state == State::Drying || o.state == State::Maillard ||
+@@ -161,7 +160,7 @@ static void checkNominal(const Profile& p) {
+   report(p.name, r);
+   TEST_ASSERT_TRUE(r.done);
+   TEST_ASSERT_TRUE(r.fc_acoustic);
+-  TEST_ASSERT_EQUAL(7, r.events);  // START, CHARGE, TP, DRY_END, FC, DROP, COOL_END
++  TEST_ASSERT_EQUAL(6, r.events);  // START, CHARGE, DRY_END, FC, DROP, COOL_END
+   TEST_ASSERT_TRUE(r.mean_abs_err <= 1.5f);  // RNF-01
+   TEST_ASSERT_FLOAT_WITHIN(0.01f, p.dtr_target, r.dtr);
+ }
+@@ -178,16 +177,18 @@ void test_robust_to_model_mismatch() {
+   TEST_ASSERT_TRUE(r.mean_abs_err <= 3.0f);
+ }
+ 
+-// Carga como na torra de 16/11/2026: a BT lê o ar quente (≈ 153 °C) e cai ~30 °C até o
+-// turning point. A potência do pré-aquecimento é mantida até o TP (antes o SP da curva,
+-// abaixo da BT, zerava a resistência) e o SP re-ancorado não força correção brusca.
+-void test_charge_transient_holds_power_until_tp() {
++// Carga como nas torras de 16 e 17/11/2026: a BT lê o ar quente (≈ 153 °C) e cai
++// ~30 °C. O SP parte da BT e converge para a curva: a resistência não é cortada
++// logo após a carga e o SP não dá saltos.
++void test_charge_transient_keeps_heating() {
+   const RunResult r = runRoast(profile_mtmt(), 2.6f, 90.0f, 8.0f, true, 90.0f);
+   report("MTMT carga real", r);
++  printf("    potencia minima nos 30 s apos a carga = %.1f %% | maior passo do SP = %.2f C\n",
++         r.u_min_30s, r.sp_jump_max);
+   TEST_ASSERT_TRUE(r.done);
+-  TEST_ASSERT_TRUE(r.tp_time >= 20.0f && r.tp_time <= 70.0f);
+   TEST_ASSERT_TRUE(r.u_charge > 30.0f);
+-  TEST_ASSERT_FLOAT_WITHIN(0.01f, r.u_charge, r.u_min_hold);  // não cortou a resistência
++  TEST_ASSERT_TRUE(r.u_min_30s > 15.0f);   // não zera a resistência na carga
++  TEST_ASSERT_TRUE(r.sp_jump_max < 2.0f);  // SP sem degrau
+   TEST_ASSERT_TRUE(r.mean_abs_err <= 1.5f);
+   TEST_ASSERT_FLOAT_WITHIN(0.01f, profile_mtmt().dtr_target, r.dtr);
+ }
+@@ -207,6 +208,6 @@ int main(int, char**) {
+   RUN_TEST(test_ltlt_nominal);
+   RUN_TEST(test_robust_to_model_mismatch);
+   RUN_TEST(test_fallback_when_crack_is_not_heard);
+-  RUN_TEST(test_charge_transient_holds_power_until_tp);
++  RUN_TEST(test_charge_transient_keeps_heating);
+   return UNITY_END();
+ }
+diff --git a/firmware/test/test_fsm/test_main.cpp b/firmware/test/test_fsm/test_main.cpp
+index 3faa014..8e8ee5a 100644
+--- a/firmware/test/test_fsm/test_main.cpp
++++ b/firmware/test/test_fsm/test_main.cpp
+@@ -1,5 +1,7 @@
+ #include <unity.h>
+ 
++#include <cmath>
++
+ #include "default_profiles.h"
+ #include "fsm.h"
+ 
+@@ -51,7 +53,7 @@ void test_full_roast_with_acoustic_first_crack() {
+   o = h.tick();
+   TEST_ASSERT_TRUE(o.state == State::Drying);
+   TEST_ASSERT_TRUE(o.event == RoastEvent::Charge);
+-  TEST_ASSERT_EQUAL_FLOAT(profile_mtmt().points[0].bt_c, o.sp_c);  // SP(0) do MTMT
++  TEST_ASSERT_EQUAL_FLOAT(80.0f, o.sp_c);  // SP parte da BT na carga, sem degrau
+   const float t_charge = h.t - 1.0f;
+ 
+   for (int i = 0; i < 100; ++i) h.tick();
+@@ -354,79 +356,67 @@ void test_color_min_dtr_lock() {
+   TEST_ASSERT_TRUE(o.dtr < 0.01f);
+ }
+ 
+-// Torra de 16/11/2026: após a carga a BT (ar quente) caiu de 153 para 120,5 °C em
+-// 44 s. Até o TP a potência do pré-aquecimento é mantida (Hold); no TP o SP parte da
+-// BT medida e converge para a curva em tp_merge_s, sem degrau no erro.
+-void test_turning_point_hold_and_anchor() {
++// Carga: o SP parte da BT medida (sem degrau) e converge para a curva com
++// charge_tau_s. A leitura oscilando depois da carga (torra de 17/11/2026: 151,75 ->
++// 155,75 -> 136,75 °C) não mexe no SP: não há detecção de turning point.
++void test_charge_blend_starts_at_bt_and_converges() {
+   Harness h;
+   h.in.cmd_start = true;
+   h.tick();
+-  h.in.bt_c = 153.0f;
++  h.in.bt_c = 155.25f;
+   h.in.cmd_charge = true;
+   FsmOutputs o = h.tick();
+   const float t_charge = h.t - 1.0f;
+-  TEST_ASSERT_TRUE(o.state == State::Drying);
+-  TEST_ASSERT_TRUE(o.heater == HeaterMode::Hold);
+-  TEST_ASSERT_TRUE(o.tp_time_s < 0.0f);
+-  // Queda de 1 °C/s até 120,5 °C e estabilização: segue em Hold.
+-  float bt = 153.0f;
+-  while (h.t - t_charge < 44.0f) {
+-    bt = bt > 121.0f ? bt - 1.0f : 120.5f;
+-    h.in.bt_c = bt;
++  const Profile mt = profile_mtmt();
++  const float off = 155.25f - mt.setpoint(0.0f);
++  const float tau = FsmConfig().charge_tau_s;
++  TEST_ASSERT_TRUE(o.event == RoastEvent::Charge);
++  TEST_ASSERT_TRUE(o.heater == HeaterMode::Pid);
++  TEST_ASSERT_FLOAT_WITHIN(0.01f, 155.25f, o.sp_c);  // sem degrau no erro
++  // Feedforward só com a inclinação da curva (a queda da leitura não corta a resistência).
++  TEST_ASSERT_FLOAT_WITHIN(1e-5f, mt.setpointSlope(0.0f), o.sp_slope_c_per_s);
++  const float log_bt[] = {155.25f, 154.25f, 153.5f, 152.5f, 151.75f, 152.25f, 153.25f,
++                          155.5f,  155.75f, 154.0f, 150.0f, 146.5f,  141.5f,  136.75f};
++  float prev_sp = o.sp_c, sp_min = o.sp_c, t_min = 0.0f, sp60 = 0.0f;
++  int i = 0;
++  while (h.t - t_charge < 8.0f * tau + 2.0f) {
++    h.in.bt_c = log_bt[i < 13 ? i : 13];
++    ++i;
+     o = h.tick();
+-    TEST_ASSERT_TRUE(o.heater == HeaterMode::Hold);
+-    TEST_ASSERT_TRUE(o.event == RoastEvent::None);
++    const float t = o.roast_time_s;
++    // após 8·tau o resto (< 0,04 % do offset) é cortado
++    TEST_ASSERT_FLOAT_WITHIN(0.05f, mt.setpoint(t) + off * expf(-t / tau), o.sp_c);
++    TEST_ASSERT_TRUE(fabsf(o.sp_c - prev_sp) < 2.0f);  // nunca salta
++    if (o.sp_c < sp_min) {
++      sp_min = o.sp_c;
++      t_min = t;
++    }
++    if (fabsf(t - 60.0f) < 0.5f) sp60 = o.sp_c;
++    prev_sp = o.sp_c;
+   }
+-  h.in.bt_c = 121.0f;  // +0,5 °C: ainda não é TP (tp_rise_c = 1)
+-  TEST_ASSERT_TRUE(h.tick().heater == HeaterMode::Hold);
+-  h.in.bt_c = 121.5f;
+-  o = h.tick();
+-  TEST_ASSERT_TRUE(o.event == RoastEvent::TurningPoint);
+-  TEST_ASSERT_TRUE(o.heater == HeaterMode::Pid);
+-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 121.5f, o.sp_c);  // SP = BT no TP: erro zero
+-  const float tp = o.tp_time_s;
+-  TEST_ASSERT_FLOAT_WITHIN(1.0f, 46.0f, tp);
+-  const Profile mt = profile_mtmt();
+-  // O offset decai linearmente: na metade de tp_merge_s vale metade.
+-  const float off = 121.5f - mt.setpoint(tp);
+-  while (o.roast_time_s < tp + 45.0f) o = h.tick();
+-  TEST_ASSERT_FLOAT_WITHIN(0.05f, mt.setpoint(o.roast_time_s) + 0.5f * off, o.sp_c);
+-  TEST_ASSERT_FLOAT_WITHIN(1e-3f, mt.setpointSlope(o.roast_time_s) - off / 90.0f,
+-                           o.sp_slope_c_per_s);
+-  // Depois de tp_merge_s o SP volta a ser a curva.
+-  while (h.t - t_charge < tp + 95.0f) o = h.tick();
+-  TEST_ASSERT_FLOAT_WITHIN(1e-3f, mt.setpoint(o.roast_time_s), o.sp_c);
+-  TEST_ASSERT_FLOAT_WITHIN(1e-4f, mt.setpointSlope(o.roast_time_s), o.sp_slope_c_per_s);
++  // Cai e depois sobe com a curva (MTMT, tau = 45 s: mínimo ~135 °C perto de 60 s).
++  TEST_ASSERT_TRUE(t_min > 20.0f && t_min < 120.0f);
++  TEST_ASSERT_TRUE(sp_min < 155.25f - 15.0f);
++  TEST_ASSERT_TRUE(o.sp_c > sp60);
++  TEST_ASSERT_FLOAT_WITHIN(0.05f, mt.setpoint(o.roast_time_s), o.sp_c);  // já é a curva
+ }
+ 
+-// Sem TP detectável (sensor parado), a FSM assume o TP em tp_max_s; se a BT já passar do
+-// fim da secagem, o TP é marcado junto com o DRY_END.
+-void test_turning_point_timeout_and_dry_end() {
++// BT abaixo da curva na carga: o SP parte dela e sobe até a curva, sem tranco.
++void test_charge_blend_from_below_curve() {
+   Harness h;
+   h.in.cmd_start = true;
+   h.tick();
++  h.in.bt_c = 80.0f;
+   h.in.cmd_charge = true;
+-  h.in.bt_c = 100.0f;
+   FsmOutputs o = h.tick();
+-  const float t_charge = h.t - 1.0f;
+-  while (h.t - t_charge < 90.0f) {
+-    o = h.tick();
+-    TEST_ASSERT_TRUE(o.heater == HeaterMode::Hold);
+-  }
+-  o = h.tick();
+-  TEST_ASSERT_TRUE(o.event == RoastEvent::TurningPoint);
+-  TEST_ASSERT_FLOAT_WITHIN(0.5f, 90.0f, o.tp_time_s);
+-
+-  Harness h2;
+-  h2.in.cmd_start = true;
+-  h2.tick();
+-  h2.in.cmd_charge = true;
+-  h2.tick();
+-  h2.in.bt_c = 170.0f;
+-  o = h2.tick();
+-  TEST_ASSERT_TRUE(o.event == RoastEvent::DryEnd);
+-  TEST_ASSERT_TRUE(o.heater == HeaterMode::Pid);
+-  TEST_ASSERT_TRUE(o.tp_time_s >= 0.0f);
++  TEST_ASSERT_FLOAT_WITHIN(0.01f, 80.0f, o.sp_c);
++  for (int i = 0; i < 30; ++i) o = h.tick();
++  const Profile mt = profile_mtmt();
++  const float t = o.roast_time_s;
++  const float tau = FsmConfig().charge_tau_s;
++  TEST_ASSERT_FLOAT_WITHIN(0.01f, mt.setpoint(t) + (80.0f - mt.setpoint(0.0f)) * expf(-t / tau),
++                           o.sp_c);
++  TEST_ASSERT_TRUE(o.sp_c < mt.setpoint(t));
+ }
+ 
+ void test_fault_from_any_state_and_reset() {
+@@ -486,8 +476,8 @@ int main(int, char**) {
+   RUN_TEST(test_color_requires_consecutive_samples);
+   RUN_TEST(test_color_min_dtr_lock);
+   RUN_TEST(test_color_hold_paused_on_repeated_reading);
+-  RUN_TEST(test_turning_point_hold_and_anchor);
+-  RUN_TEST(test_turning_point_timeout_and_dry_end);
++  RUN_TEST(test_charge_blend_starts_at_bt_and_converges);
++  RUN_TEST(test_charge_blend_from_below_curve);
+   RUN_TEST(test_fault_from_any_state_and_reset);
+   RUN_TEST(test_step_test_manual_and_abort);
+   RUN_TEST(test_invalid_profile_does_not_start);
+diff --git a/firmware/test/test_pid/test_main.cpp b/firmware/test/test_pid/test_main.cpp
+index 0b41602..5e6f7ff 100644
+--- a/firmware/test/test_pid/test_main.cpp
++++ b/firmware/test/test_pid/test_main.cpp
+@@ -61,21 +61,6 @@ void test_derivative_on_measurement_has_no_setpoint_kick() {
+   TEST_ASSERT_FLOAT_WITHIN(1e-4f, -10.0f, pid2.update(100.0f, 102.0f));
+ }
+ 
+-// resume(): retoma após o Hold sem perder a integral e sem pico de derivada.
+-void test_resume_keeps_integral_and_resyncs_derivative() {
+-  PidConfig c;
+-  c.gains = {0.0f, 0.5f, 10.0f};
+-  Pid pid(c);
+-  pid.reset(100.0f);
+-  pid.update(110.0f, 100.0f);  // integral = 5
+-  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 5.0f, pid.integral());
+-  pid.resume(130.0f);  // medição andou 30 °C enquanto o PID estava parado
+-  const float u = pid.update(130.0f, 130.0f);  // erro zero, medição sem variação
+-  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 5.0f, pid.integral());
+-  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.0f, pid.lastD());
+-  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 5.0f, u);
+-}
+-
+ void test_feedforward_is_added() {
+   Pid pid(cfg(1.0f, 0.0f, 0.0f));
+   pid.reset(100.0f);
+@@ -100,7 +85,6 @@ int main(int, char**) {
+   RUN_TEST(test_integral_accumulates_ki_ts_e);
+   RUN_TEST(test_anti_windup_stops_integration_when_saturated);
+   RUN_TEST(test_derivative_on_measurement_has_no_setpoint_kick);
+-  RUN_TEST(test_resume_keeps_integral_and_resyncs_derivative);
+   RUN_TEST(test_feedforward_is_added);
+   RUN_TEST(test_fopdt_feedforward);
+   return UNITY_END();
+diff --git a/tools/analyze_roast.py b/tools/analyze_roast.py
+index d0a3c39..868fe06 100644
+--- a/tools/analyze_roast.py
++++ b/tools/analyze_roast.py
+@@ -56,6 +56,16 @@ def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = No
+         "drop_reason": (df.loc[df["t"] == t_drop_abs, "drop"].iloc[0] if t_drop_abs is not None else None),
+         "drop_bt_c": float(df.loc[df["t"] == t_drop_abs, "bt"].iloc[0]) if t_drop_abs is not None else None,
+     }
++    # Turning point: mínimo da BT entre a carga e o fim da secagem. Calculado depois da
++    # torra porque a leitura oscila logo após a carga (17/11/2026: subiu 4 °C e voltou
++    # a cair 19 °C), o que torna a detecção em tempo real pouco confiável.
++    t_dry = event_time(df, "DRY_END")
++    drying = df[(df["t"] >= t_charge) & ((df["t"] <= t_dry) if t_dry is not None else
++                                         (df["state"] == "DRYING"))]
++    if len(drying):
++        i_tp = drying["bt"].idxmin()
++        out["tp_time_s"] = float(drying.loc[i_tp, "t"] - t_charge)
++        out["tp_bt_c"] = float(drying.loc[i_tp, "bt"])
+     if out["fc_time_s"] is not None and out["drop_time_s"]:
+         dev = out["drop_time_s"] - out["fc_time_s"]
+         out["dev_time_s"] = dev
+diff --git a/tools/tests/test_analysis.py b/tools/tests/test_analysis.py
+index 291c7f4..e772080 100644
+--- a/tools/tests/test_analysis.py
++++ b/tools/tests/test_analysis.py
+@@ -81,6 +81,7 @@ def test_analyze_camera_diagnostics(tmp_path):
+     assert r["cam_frame_nok_s"] == 3
+     assert r["cam_link_gap_s"] == 0
+     assert r["cam_resets"] == 1 and r["cam_bad_lines"] == 2
++    assert r["tp_time_s"] is not None and r["tp_bt_c"] == min(df.loc[df["state"] == "DRYING", "bt"])
+     assert r["final_hue"] == 25.0  # janela repetida (hue=99) fica fora da cor final
+ 
+ 
