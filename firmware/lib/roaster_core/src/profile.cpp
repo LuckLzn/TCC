@@ -28,6 +28,13 @@ float Profile::setpointSlope(float t) const {
   return 0.0f;
 }
 
+float Profile::turningPointTime() const {
+  size_t imin = 0;
+  for (size_t i = 1; i < n_points; ++i)
+    if (points[i].bt_c < points[imin].bt_c) imin = i;
+  return n_points ? points[imin].t_s : 0.0f;
+}
+
 bool Profile::valid() const {
   if (n_points < 2 || n_points > kMaxPoints) return false;
   for (size_t i = 1; i < n_points; ++i)

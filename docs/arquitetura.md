@@ -114,22 +114,26 @@ stateDiagram-v2
 - O arme do detector acústico é **travado** (latch) na `MAILLARD`: oscilações de ±1 °C em torno de
   190 °C não zeram a contagem. Estalos recebidos antes do arme são descartados.
 
-### Transição da carga: SP parte da BT e converge para a curva
+### Carga e turning point na curva do perfil
 
-Logo após a carga a BT ainda lê o ar quente e cai enquanto os grãos frios absorvem calor.
-`SP(t) = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s)`, com `charge_tau_s` = 45 s:
-o SP começa na BT medida (erro zero, sem degrau), cai junto com a leitura e sobe com a curva.
-No MTMT, carregando a 155 °C, ele passa por ~135 °C perto de 60 s e coincide com a curva
-depois de ~3 min. O feedforward usa só a inclinação da curva: a queda da leitura vem dos grãos,
-não de menos potência pedida.
+A curva de cada perfil descreve a torra inteira, a partir da carga: o primeiro ponto é a
+temperatura de carga e o vale do turning point faz parte do perfil, como nas curvas de
+referência de torra (BT cai após a carga, passa por um mínimo e sobe com RoR que cresce e
+depois decai até o FC). No MTMT: 155 °C na carga, 110 °C aos 75 s, 197 °C no FC (394 s).
 
-Histórico: na torra de 16/11/2026 o SP saltava para a curva (100 °C) com a BT em 153 °C e o PID
-zerou a resistência por 17 s. Na de 17/11/2026 a versão com detecção de turning point disparou
-aos 14 s (a leitura subiu 4 °C e depois caiu 19 °C, até 136,75 °C aos 107 s) e o SP saltou de
-104 para 153 °C. A exponencial não depende de detectar nada; o turning point passou a ser
-calculado na análise (`tp_time_s`, `tp_bt_c` em `analyze_roast.py`: mínimo da BT entre CHARGE
-e DRY_END). Na simulação (`test_closed_loop`), τ = 45 s foi o melhor compromisso entre 20, 30,
-45 e 60 s, sem zerar a resistência após a carga.
+Na DRYING, `SP(t) = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s)` com
+`charge_tau_s` = 20 s: o SP parte da BT medida (sem degrau no erro) e a exponencial só corrige
+a diferença de poucos graus entre a BT na carga e o início da curva. O feedforward usa a
+inclinação da curva — inclusive a descida até o vale, que é pedida pelo perfil. Como a carga
+pode ser mais quente que `dry_end_temp_c` (HTST: 180 °C × 155 °C), o DRY_END só vale depois do
+vale da curva (`Profile::turningPointTime()`). O turning point medido aparece na análise
+(`tp_time_s`, `tp_bt_c` em `analyze_roast.py`: mínimo da BT entre CHARGE e DRY_END).
+
+Histórico: na torra de 16/11/2026 a curva começava em 100 °C com a BT em 153 °C e o PID zerou a
+resistência por 17 s. Na de 17/11/2026 uma detecção de turning point em tempo real disparou aos
+14 s (a leitura subiu 4 °C e depois caiu 19 °C) e o SP saltou de 104 para 153 °C; ela foi
+removida. Na torra seguinte, com o SP convergindo para a curva antiga, a BT só desceu até
+~136 °C — raso demais; o vale passou a ser desenhado no perfil.
 
 ### Por que re-ancorar o SP no first crack
 
@@ -159,11 +163,16 @@ Baseados em Debona (2021): mesmo ponto final (~210 °C) com tempos totais de 6 m
 fim da curva é o fallback por tempo. O FC esperado sai do balanço
 `T_FC = 210 − RoR_dev · t_dev`, com `t_dev = DTR · t_total`.
 
-| Perfil | Curva (FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
+| Perfil | Curva (carga → vale → FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
 |---|---|---|---|---|---|---|---|---|
-| HTST | 120 °C → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | desligado | 215 °C |
-| MTMT | 100 °C → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | desligado | 218 °C |
-| LTLT | 90 °C → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | desligado | 222 °C |
+| HTST | 180 → 127 °C @ 60 s → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | desligado | 215 °C |
+| MTMT | 155 → 110 °C @ 75 s → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | desligado | 218 °C |
+| LTLT | 140 → 105 °C @ 85 s → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | desligado | 222 °C |
+
+RoR da curva após o vale (°C/min): HTST 19 → 23 → 16 → 13 → 11,5; MTMT 16 → 21 → 19 → 15 → 12;
+LTLT 14 → 19 → 17 → 14 → 10. A profundidade do vale escala com (carga − ambiente): ~29 % da
+diferença. Os instantes do vale (60 / 75 / 85 s) são de projeto e devem ser conferidos em
+bancada com `tp_time_s`.
 
 Comuns: soprador 100 % no resfriamento. Fim da secagem: 155 / 158 / 160 °C.
 

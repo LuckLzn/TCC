@@ -117,7 +117,12 @@ void test_fallback_first_crack_by_temperature() {
   h.tick();
   h.in.cmd_charge = true;
   h.tick();
+  const float t_charge = h.t - 1.0f;
   h.in.bt_c = 170.0f;
+  // Acima do fim da secagem, mas antes do vale da curva: ainda não é DRY_END.
+  h.tick();
+  TEST_ASSERT_TRUE(h.fsm.state() == State::Drying);
+  while (h.t - t_charge < profile_mtmt().turningPointTime()) h.tick();
   h.tick();
   TEST_ASSERT_TRUE(h.fsm.state() == State::Maillard);
   h.in.bt_c = 212.5f;

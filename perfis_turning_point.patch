@@ -1,0 +1,359 @@
+diff --git a/docs/arquitetura.md b/docs/arquitetura.md
+index fd85b86..9334238 100644
+--- a/docs/arquitetura.md
++++ b/docs/arquitetura.md
+@@ -114,22 +114,26 @@ stateDiagram-v2
+ - O arme do detector acústico é **travado** (latch) na `MAILLARD`: oscilações de ±1 °C em torno de
+   190 °C não zeram a contagem. Estalos recebidos antes do arme são descartados.
+ 
+-### Transição da carga: SP parte da BT e converge para a curva
+-
+-Logo após a carga a BT ainda lê o ar quente e cai enquanto os grãos frios absorvem calor.
+-`SP(t) = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s)`, com `charge_tau_s` = 45 s:
+-o SP começa na BT medida (erro zero, sem degrau), cai junto com a leitura e sobe com a curva.
+-No MTMT, carregando a 155 °C, ele passa por ~135 °C perto de 60 s e coincide com a curva
+-depois de ~3 min. O feedforward usa só a inclinação da curva: a queda da leitura vem dos grãos,
+-não de menos potência pedida.
+-
+-Histórico: na torra de 16/11/2026 o SP saltava para a curva (100 °C) com a BT em 153 °C e o PID
+-zerou a resistência por 17 s. Na de 17/11/2026 a versão com detecção de turning point disparou
+-aos 14 s (a leitura subiu 4 °C e depois caiu 19 °C, até 136,75 °C aos 107 s) e o SP saltou de
+-104 para 153 °C. A exponencial não depende de detectar nada; o turning point passou a ser
+-calculado na análise (`tp_time_s`, `tp_bt_c` em `analyze_roast.py`: mínimo da BT entre CHARGE
+-e DRY_END). Na simulação (`test_closed_loop`), τ = 45 s foi o melhor compromisso entre 20, 30,
+-45 e 60 s, sem zerar a resistência após a carga.
++### Carga e turning point na curva do perfil
++
++A curva de cada perfil descreve a torra inteira, a partir da carga: o primeiro ponto é a
++temperatura de carga e o vale do turning point faz parte do perfil, como nas curvas de
++referência de torra (BT cai após a carga, passa por um mínimo e sobe com RoR que cresce e
++depois decai até o FC). No MTMT: 155 °C na carga, 110 °C aos 75 s, 197 °C no FC (394 s).
++
++Na DRYING, `SP(t) = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s)` com
++`charge_tau_s` = 20 s: o SP parte da BT medida (sem degrau no erro) e a exponencial só corrige
++a diferença de poucos graus entre a BT na carga e o início da curva. O feedforward usa a
++inclinação da curva — inclusive a descida até o vale, que é pedida pelo perfil. Como a carga
++pode ser mais quente que `dry_end_temp_c` (HTST: 180 °C × 155 °C), o DRY_END só vale depois do
++vale da curva (`Profile::turningPointTime()`). O turning point medido aparece na análise
++(`tp_time_s`, `tp_bt_c` em `analyze_roast.py`: mínimo da BT entre CHARGE e DRY_END).
++
++Histórico: na torra de 16/11/2026 a curva começava em 100 °C com a BT em 153 °C e o PID zerou a
++resistência por 17 s. Na de 17/11/2026 uma detecção de turning point em tempo real disparou aos
++14 s (a leitura subiu 4 °C e depois caiu 19 °C) e o SP saltou de 104 para 153 °C; ela foi
++removida. Na torra seguinte, com o SP convergindo para a curva antiga, a BT só desceu até
++~136 °C — raso demais; o vale passou a ser desenhado no perfil.
+ 
+ ### Por que re-ancorar o SP no first crack
+ 
+@@ -159,11 +163,16 @@ Baseados em Debona (2021): mesmo ponto final (~210 °C) com tempos totais de 6 m
+ fim da curva é o fallback por tempo. O FC esperado sai do balanço
+ `T_FC = 210 − RoR_dev · t_dev`, com `t_dev = DTR · t_total`.
+ 
+-| Perfil | Curva (FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
++| Perfil | Curva (carga → vale → FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
+ |---|---|---|---|---|---|---|---|---|
+-| HTST | 120 °C → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | desligado | 215 °C |
+-| MTMT | 100 °C → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | desligado | 218 °C |
+-| LTLT | 90 °C → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | desligado | 222 °C |
++| HTST | 180 → 127 °C @ 60 s → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | desligado | 215 °C |
++| MTMT | 155 → 110 °C @ 75 s → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | desligado | 218 °C |
++| LTLT | 140 → 105 °C @ 85 s → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | desligado | 222 °C |
++
++RoR da curva após o vale (°C/min): HTST 19 → 23 → 16 → 13 → 11,5; MTMT 16 → 21 → 19 → 15 → 12;
++LTLT 14 → 19 → 17 → 14 → 10. A profundidade do vale escala com (carga − ambiente): ~29 % da
++diferença. Os instantes do vale (60 / 75 / 85 s) são de projeto e devem ser conferidos em
++bancada com `tp_time_s`.
+ 
+ Comuns: soprador 100 % no resfriamento. Fim da secagem: 155 / 158 / 160 °C.
+ 
+diff --git a/firmware/lib/roaster_core/src/default_profiles.h b/firmware/lib/roaster_core/src/default_profiles.h
+index f43e160..d413895 100644
+--- a/firmware/lib/roaster_core/src/default_profiles.h
++++ b/firmware/lib/roaster_core/src/default_profiles.h
+@@ -13,10 +13,10 @@ inline Profile makeProfile(const char* name, const ProfilePoint* pts, size_t n)
+   return p;
+ }
+ 
+-// Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s, fim 210 °C). FC esperado ~332 s / 199 °C; DTR 15 % com 11,5 °C/min fecha em ~210 °C aos 390 s.
++// Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s, fim 210 °C). Curva parte da carga (180 °C), turning point 127 °C aos 60 s; FC esperado ~332 s / 199 °C; DTR 15 % com 11,5 °C/min fecha em ~210 °C aos 390 s.
+ inline Profile profile_htst() {
+-  static const ProfilePoint pts[] = {{0.000f, 120.000f}, {60.000f, 140.000f}, {150.000f, 163.000f}, {240.000f, 181.000f}, {332.000f, 199.000f}, {362.000f, 205.000f}};
+-  Profile p = makeProfile("HTST", pts, 6);
++  static const ProfilePoint pts[] = {{0.000f, 180.000f}, {20.000f, 156.000f}, {40.000f, 136.000f}, {60.000f, 127.000f}, {85.000f, 135.000f}, {130.000f, 152.000f}, {210.000f, 174.000f}, {280.000f, 189.000f}, {332.000f, 199.000f}, {362.000f, 205.000f}};
++  Profile p = makeProfile("HTST", pts, 10);
+   p.charge_temp_c = 180.000f;
+   p.fan_roast_pct = 90.000f;
+   p.fan_cool_pct = 100.000f;
+@@ -33,10 +33,10 @@ inline Profile profile_htst() {
+   return p;
+ }
+ 
+-// Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min, fim 210 °C). FC esperado ~394 s / 197 °C; DTR 18 % com 9,2 °C/min fecha em ~210 °C aos 480 s.
++// Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min, fim 210 °C). Curva parte da carga (155 °C), turning point 110 °C aos 75 s; FC esperado ~394 s / 197 °C; DTR 18 % com 9,2 °C/min fecha em ~210 °C aos 480 s.
+ inline Profile profile_mtmt() {
+-  static const ProfilePoint pts[] = {{0.000f, 100.000f}, {120.000f, 140.000f}, {240.000f, 170.000f}, {330.000f, 186.000f}, {394.000f, 197.000f}, {424.000f, 202.000f}};
+-  Profile p = makeProfile("MTMT", pts, 6);
++  static const ProfilePoint pts[] = {{0.000f, 155.000f}, {20.000f, 136.000f}, {45.000f, 118.000f}, {75.000f, 110.000f}, {105.000f, 118.000f}, {150.000f, 134.000f}, {240.000f, 162.000f}, {330.000f, 184.000f}, {394.000f, 197.000f}, {424.000f, 202.000f}};
++  Profile p = makeProfile("MTMT", pts, 10);
+   p.charge_temp_c = 155.000f;
+   p.fan_roast_pct = 85.000f;
+   p.fan_cool_pct = 100.000f;
+@@ -53,10 +53,10 @@ inline Profile profile_mtmt() {
+   return p;
+ }
+ 
+-// Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min, fim 210 °C). FC esperado ~468 s / 196 °C; DTR 22 % com 6,2 °C/min fecha em ~210 °C aos 600 s.
++// Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min, fim 210 °C). Curva parte da carga (140 °C), turning point 105 °C aos 85 s; FC esperado ~468 s / 196 °C; DTR 22 % com 6,2 °C/min fecha em ~210 °C aos 600 s.
+ inline Profile profile_ltlt() {
+-  static const ProfilePoint pts[] = {{0.000f, 90.000f}, {120.000f, 126.000f}, {240.000f, 156.000f}, {360.000f, 180.000f}, {468.000f, 196.000f}, {513.000f, 202.000f}};
+-  Profile p = makeProfile("LTLT", pts, 6);
++  static const ProfilePoint pts[] = {{0.000f, 140.000f}, {25.000f, 123.000f}, {55.000f, 109.000f}, {85.000f, 105.000f}, {120.000f, 113.000f}, {180.000f, 132.000f}, {270.000f, 157.000f}, {370.000f, 180.000f}, {468.000f, 196.000f}, {513.000f, 202.000f}};
++  Profile p = makeProfile("LTLT", pts, 10);
+   p.charge_temp_c = 140.000f;
+   p.fan_roast_pct = 80.000f;
+   p.fan_cool_pct = 100.000f;
+diff --git a/firmware/lib/roaster_core/src/fsm.cpp b/firmware/lib/roaster_core/src/fsm.cpp
+index 52b1bc4..b46a41e 100644
+--- a/firmware/lib/roaster_core/src/fsm.cpp
++++ b/firmware/lib/roaster_core/src/fsm.cpp
+@@ -169,7 +169,8 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
+       case State::Drying:
+         if (in.cmd_drop) {
+           dropTo(out, DropReason::Manual);
+-        } else if (in.bt_c >= profile_.dry_end_temp_c) {
++        } else if (in.bt_c >= profile_.dry_end_temp_c &&
++                   in.t_s - t_charge_ >= profile_.turningPointTime()) {
+           enter(State::Maillard, out, RoastEvent::DryEnd);
+         }
+         break;
+@@ -253,9 +254,9 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
+       const float t = in.t_s - t_charge_;
+       out.heater = HeaterMode::Pid;
+       out.sp_c = chargeBlendedSetpoint(t);
+-      // O feedforward usa só a inclinação da curva: a queda da leitura após a carga
+-      // vem dos grãos frios, não de menos potência pedida. Somar a derivada do offset
+-      // (negativa) cortaria a resistência justamente na carga.
++      // Feedforward com a inclinação da curva (inclui a descida até o turning point,
++      // que é pedida pelo perfil). A derivada do offset da carga fica de fora: ele
++      // só compensa a diferença de leitura, não é potência a cortar.
+       out.sp_slope_c_per_s = profile_.setpointSlope(t);
+       out.fan_pct = profile_.fan_roast_pct;
+       out.crack_armed = state_ == State::Maillard && fc_armed_;
+diff --git a/firmware/lib/roaster_core/src/fsm.h b/firmware/lib/roaster_core/src/fsm.h
+index 49cbbc3..52262af 100644
+--- a/firmware/lib/roaster_core/src/fsm.h
++++ b/firmware/lib/roaster_core/src/fsm.h
+@@ -1,9 +1,10 @@
+ // Máquina de Estados Finitos do torrador (RF-06, seção 3.5.3).
+ //
+ //  IDLE --START--> PREHEAT --CHARGE--> DRYING --BT>=dry_end--> MAILLARD
+-//  DRYING: o SP parte da BT no instante da carga e converge para a curva com
+-//          constante de tempo charge_tau_s (cai junto com a leitura e depois sobe
+-//          com a curva), sem degrau no erro e sem depender de detectar o turning point.
++//  DRYING: a curva do perfil começa na temperatura de carga e já traz o vale do
++//          turning point (ex.: MTMT 155 -> 110 °C aos 75 s). O SP parte da BT medida
++//          e converge para a curva com charge_tau_s (só corrige a diferença entre a
++//          BT na carga e o início da curva). DRY_END só vale depois do vale da curva.
+ //  MAILLARD --(armado BT>=fc_arm_temp_c [190 °C] e >=fc_min_pops [2] estalos em fc_window_s [20 s])
+ //             ou BT>=fallback ou fim da curva--> DEVELOPMENT
+ //  DEVELOPMENT --DTR alvo | cor alvo (L*, ou matiz se L* desativado, por drop_color_hold_s,
+@@ -111,14 +112,9 @@ struct FsmConfig {
+   float cool_end_c = 50.0f;
+   float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
+   // Transição da carga: SP = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s).
+-  // Torra de 16/11/2026: com o SP saltando para a curva (100 °C) e a BT lendo 153 °C,
+-  // o PID zerou a resistência por 17 s. Torra de 17/11/2026: a detecção do turning
+-  // point disparou falsa aos 14 s (a leitura oscila com o ar quente) e o SP saltou de
+-  // 104 para 153 °C. Com a exponencial não há detecção nem degrau: no MTMT, com 45 s,
+-  // o SP cai de ~155 °C, passa por ~135 °C perto de 60 s e sobe junto com a curva.
+-  // 45 s: menor IAE no MTMT/LTLT e com modelo errado na simulação, sem zerar a
+-  // resistência após a carga (30 s e 60 s comparados em test_closed_loop).
+-  float charge_tau_s = 45.0f;
++  // Como a curva começa na temperatura de carga, o offset é pequeno (a BT na carga
++  // difere poucos graus do pré-aquecimento); a exponencial só evita degrau no erro.
++  float charge_tau_s = 20.0f;
+   // Proteção contra corte precoce por cor (ensaio de 15/11/2026: sombra/reflexo de um
+   // quadro gerou DROP por COLOR 5 s após o FC, com DTR = 0,89 %):
+   uint8_t color_confirm_samples = 3;  // amostras de 1 Hz seguidas no alvo (fora zera)
+diff --git a/firmware/lib/roaster_core/src/profile.cpp b/firmware/lib/roaster_core/src/profile.cpp
+index 9731144..1797fee 100644
+--- a/firmware/lib/roaster_core/src/profile.cpp
++++ b/firmware/lib/roaster_core/src/profile.cpp
+@@ -28,6 +28,13 @@ float Profile::setpointSlope(float t) const {
+   return 0.0f;
+ }
+ 
++float Profile::turningPointTime() const {
++  size_t imin = 0;
++  for (size_t i = 1; i < n_points; ++i)
++    if (points[i].bt_c < points[imin].bt_c) imin = i;
++  return n_points ? points[imin].t_s : 0.0f;
++}
++
+ bool Profile::valid() const {
+   if (n_points < 2 || n_points > kMaxPoints) return false;
+   for (size_t i = 1; i < n_points; ++i)
+diff --git a/firmware/lib/roaster_core/src/profile.h b/firmware/lib/roaster_core/src/profile.h
+index 14f0e2b..4333d97 100644
+--- a/firmware/lib/roaster_core/src/profile.h
++++ b/firmware/lib/roaster_core/src/profile.h
+@@ -42,6 +42,10 @@ struct Profile {
+   // Derivada de SP(t) no segmento corrente [°C/s] (usada pelo feedforward).
+   float setpointSlope(float t_s) const;
+   float endTime() const { return n_points ? points[n_points - 1].t_s : 0.0f; }
++  // Instante do ponto mais baixo da curva (turning point previsto). 0 se a curva não
++  // tem vale. O fim da secagem só é aceito depois dele: a carga pode ser mais quente
++  // que dry_end_temp_c (HTST: carga 180 °C, fim da secagem 155 °C).
++  float turningPointTime() const;
+   bool valid() const;
+ };
+ 
+diff --git a/firmware/test/test_closed_loop/test_main.cpp b/firmware/test/test_closed_loop/test_main.cpp
+index fbdcaaf..5a10ddd 100644
+--- a/firmware/test/test_closed_loop/test_main.cpp
++++ b/firmware/test/test_closed_loop/test_main.cpp
+@@ -45,6 +45,8 @@ struct RunResult {
+   int events = 0;
+   float u_charge = 0.0f;     // potência no instante da carga
+   float u_min_30s = 1e9f;    // menor potência nos primeiros 30 s após a carga
++  float bt_min = 1e9f;       // vale da BT após a carga (turning point)
++  float t_bt_min = 0.0f;
+   float sp_jump_max = 0.0f;  // maior variação do SP entre dois ciclos da torra
+ };
+ 
+@@ -113,6 +115,10 @@ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau
+     }
+     prev_mode = o.heater;
+     if (o.state == State::Drying && o.roast_time_s <= 30.0f && u < r.u_min_30s) r.u_min_30s = u;
++    if (o.state == State::Drying && bt < r.bt_min) {
++      r.bt_min = bt;
++      r.t_bt_min = o.roast_time_s;
++    }
+     if ((o.state == State::Drying || o.state == State::Maillard) && o.event != RoastEvent::Charge &&
+         fabsf(o.sp_c - sp_prev) > r.sp_jump_max)
+       r.sp_jump_max = fabsf(o.sp_c - sp_prev);
+@@ -177,17 +183,18 @@ void test_robust_to_model_mismatch() {
+   TEST_ASSERT_TRUE(r.mean_abs_err <= 3.0f);
+ }
+ 
+-// Carga como nas torras de 16 e 17/11/2026: a BT lê o ar quente (≈ 153 °C) e cai
+-// ~30 °C. O SP parte da BT e converge para a curva: a resistência não é cortada
+-// logo após a carga e o SP não dá saltos.
+-void test_charge_transient_keeps_heating() {
++// Carga como nas torras de 16 e 17/11/2026 (a BT lê o ar quente e cai com os grãos
++// frios): a BT acompanha o vale da curva do MTMT (110 °C aos 75 s) e o SP não salta.
++void test_charge_transient_follows_turning_point() {
+   const RunResult r = runRoast(profile_mtmt(), 2.6f, 90.0f, 8.0f, true, 90.0f);
+   report("MTMT carga real", r);
+-  printf("    potencia minima nos 30 s apos a carga = %.1f %% | maior passo do SP = %.2f C\n",
+-         r.u_min_30s, r.sp_jump_max);
++  printf("    vale da BT = %.1f C aos %.0f s | potencia minima nos 30 s = %.1f %% | "
++         "maior passo do SP = %.2f C\n",
++         r.bt_min, r.t_bt_min, r.u_min_30s, r.sp_jump_max);
++  const Profile mt = profile_mtmt();
+   TEST_ASSERT_TRUE(r.done);
+-  TEST_ASSERT_TRUE(r.u_charge > 30.0f);
+-  TEST_ASSERT_TRUE(r.u_min_30s > 15.0f);   // não zera a resistência na carga
++  TEST_ASSERT_FLOAT_WITHIN(5.0f, mt.setpoint(mt.turningPointTime()), r.bt_min);
++  TEST_ASSERT_FLOAT_WITHIN(25.0f, mt.turningPointTime(), r.t_bt_min);
+   TEST_ASSERT_TRUE(r.sp_jump_max < 2.0f);  // SP sem degrau
+   TEST_ASSERT_TRUE(r.mean_abs_err <= 1.5f);
+   TEST_ASSERT_FLOAT_WITHIN(0.01f, profile_mtmt().dtr_target, r.dtr);
+@@ -208,6 +215,6 @@ int main(int, char**) {
+   RUN_TEST(test_ltlt_nominal);
+   RUN_TEST(test_robust_to_model_mismatch);
+   RUN_TEST(test_fallback_when_crack_is_not_heard);
+-  RUN_TEST(test_charge_transient_keeps_heating);
++  RUN_TEST(test_charge_transient_follows_turning_point);
+   return UNITY_END();
+ }
+diff --git a/firmware/test/test_fsm/test_main.cpp b/firmware/test/test_fsm/test_main.cpp
+index 8e8ee5a..36a2c55 100644
+--- a/firmware/test/test_fsm/test_main.cpp
++++ b/firmware/test/test_fsm/test_main.cpp
+@@ -117,7 +117,12 @@ void test_fallback_first_crack_by_temperature() {
+   h.tick();
+   h.in.cmd_charge = true;
+   h.tick();
++  const float t_charge = h.t - 1.0f;
+   h.in.bt_c = 170.0f;
++  // Acima do fim da secagem, mas antes do vale da curva: ainda não é DRY_END.
++  h.tick();
++  TEST_ASSERT_TRUE(h.fsm.state() == State::Drying);
++  while (h.t - t_charge < profile_mtmt().turningPointTime()) h.tick();
+   h.tick();
+   TEST_ASSERT_TRUE(h.fsm.state() == State::Maillard);
+   h.in.bt_c = 212.5f;
+diff --git a/profiles/htst.json b/profiles/htst.json
+index 724cb36..f8dbab9 100644
+--- a/profiles/htst.json
++++ b/profiles/htst.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "HTST",
+-  "description": "Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s, fim 210 °C). FC esperado ~332 s / 199 °C; DTR 15 % com 11,5 °C/min fecha em ~210 °C aos 390 s.",
++  "description": "Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s, fim 210 °C). Curva parte da carga (180 °C), turning point 127 °C aos 60 s; FC esperado ~332 s / 199 °C; DTR 15 % com 11,5 °C/min fecha em ~210 °C aos 390 s.",
+   "charge_temp_c": 180,
+   "fan_roast_pct": 90,
+   "fan_cool_pct": 100,
+@@ -14,5 +14,5 @@
+   "drop_color_hold_s": 5,
+   "drop_color_decay": 1,
+   "drop_max_bt_c": 215,
+-  "points": [[0, 120], [60, 140], [150, 163], [240, 181], [332, 199], [362, 205]]
++  "points": [[0, 180], [20, 156], [40, 136], [60, 127], [85, 135], [130, 152], [210, 174], [280, 189], [332, 199], [362, 205]]
+ }
+diff --git a/profiles/ltlt.json b/profiles/ltlt.json
+index a0e68a9..353b2a8 100644
+--- a/profiles/ltlt.json
++++ b/profiles/ltlt.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "LTLT",
+-  "description": "Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min, fim 210 °C). FC esperado ~468 s / 196 °C; DTR 22 % com 6,2 °C/min fecha em ~210 °C aos 600 s.",
++  "description": "Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min, fim 210 °C). Curva parte da carga (140 °C), turning point 105 °C aos 85 s; FC esperado ~468 s / 196 °C; DTR 22 % com 6,2 °C/min fecha em ~210 °C aos 600 s.",
+   "charge_temp_c": 140,
+   "fan_roast_pct": 80,
+   "fan_cool_pct": 100,
+@@ -14,5 +14,5 @@
+   "drop_color_hold_s": 5,
+   "drop_color_decay": 1,
+   "drop_max_bt_c": 222,
+-  "points": [[0, 90], [120, 126], [240, 156], [360, 180], [468, 196], [513, 202]]
++  "points": [[0, 140], [25, 123], [55, 109], [85, 105], [120, 113], [180, 132], [270, 157], [370, 180], [468, 196], [513, 202]]
+ }
+diff --git a/profiles/mtmt.json b/profiles/mtmt.json
+index a308932..9d0cdd7 100644
+--- a/profiles/mtmt.json
++++ b/profiles/mtmt.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "MTMT",
+-  "description": "Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min, fim 210 °C). FC esperado ~394 s / 197 °C; DTR 18 % com 9,2 °C/min fecha em ~210 °C aos 480 s.",
++  "description": "Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min, fim 210 °C). Curva parte da carga (155 °C), turning point 110 °C aos 75 s; FC esperado ~394 s / 197 °C; DTR 18 % com 9,2 °C/min fecha em ~210 °C aos 480 s.",
+   "charge_temp_c": 155,
+   "fan_roast_pct": 85,
+   "fan_cool_pct": 100,
+@@ -14,5 +14,5 @@
+   "drop_color_hold_s": 5,
+   "drop_color_decay": 1,
+   "drop_max_bt_c": 218,
+-  "points": [[0, 100], [120, 140], [240, 170], [330, 186], [394, 197], [424, 202]]
++  "points": [[0, 155], [20, 136], [45, 118], [75, 110], [105, 118], [150, 134], [240, 162], [330, 184], [394, 197], [424, 202]]
+ }
+diff --git a/tools/gen_profiles.py b/tools/gen_profiles.py
+index 812a76e..83e4b18 100644
+--- a/tools/gen_profiles.py
++++ b/tools/gen_profiles.py
+@@ -65,6 +65,11 @@ def validate(p: dict, src: str = "") -> None:
+         fail("drop_l_star deve estar entre 0 (desativado) e 100")
+     if p["drop_color_hold_s"] < 0:
+         fail("drop_color_hold_s não pode ser negativo")
++    # A curva descreve a torra inteira, a partir da carga: o primeiro ponto é a temperatura
++    # de carga e o vale (turning point) faz parte do perfil.
++    if abs(pts[0][1] - p["charge_temp_c"]) > 3:
++        fail(f"a curva deve começar na carga: points[0] = {pts[0][1]} °C, "
++             f"charge_temp_c = {p['charge_temp_c']} °C")
+     if max(bt for _, bt in pts) >= 250:
+         fail("nenhum ponto pode chegar ao limite de segurança de 250 °C")
+ 

@@ -169,7 +169,8 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
       case State::Drying:
         if (in.cmd_drop) {
           dropTo(out, DropReason::Manual);
-        } else if (in.bt_c >= profile_.dry_end_temp_c) {
+        } else if (in.bt_c >= profile_.dry_end_temp_c &&
+                   in.t_s - t_charge_ >= profile_.turningPointTime()) {
           enter(State::Maillard, out, RoastEvent::DryEnd);
         }
         break;
@@ -253,9 +254,9 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
       const float t = in.t_s - t_charge_;
       out.heater = HeaterMode::Pid;
       out.sp_c = chargeBlendedSetpoint(t);
-      // O feedforward usa só a inclinação da curva: a queda da leitura após a carga
-      // vem dos grãos frios, não de menos potência pedida. Somar a derivada do offset
-      // (negativa) cortaria a resistência justamente na carga.
+      // Feedforward com a inclinação da curva (inclui a descida até o turning point,
+      // que é pedida pelo perfil). A derivada do offset da carga fica de fora: ele
+      // só compensa a diferença de leitura, não é potência a cortar.
       out.sp_slope_c_per_s = profile_.setpointSlope(t);
       out.fan_pct = profile_.fan_roast_pct;
       out.crack_armed = state_ == State::Maillard && fc_armed_;

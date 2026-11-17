@@ -1,6 +1,6 @@
 {
   "name": "MTMT",
-  "description": "Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min, fim 210 °C). FC esperado ~394 s / 197 °C; DTR 18 % com 9,2 °C/min fecha em ~210 °C aos 480 s.",
+  "description": "Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min, fim 210 °C). Curva parte da carga (155 °C), turning point 110 °C aos 75 s; FC esperado ~394 s / 197 °C; DTR 18 % com 9,2 °C/min fecha em ~210 °C aos 480 s.",
   "charge_temp_c": 155,
   "fan_roast_pct": 85,
   "fan_cool_pct": 100,
@@ -14,5 +14,5 @@
   "drop_color_hold_s": 5,
   "drop_color_decay": 1,
   "drop_max_bt_c": 218,
-  "points": [[0, 100], [120, 140], [240, 170], [330, 186], [394, 197], [424, 202]]
+  "points": [[0, 155], [20, 136], [45, 118], [75, 110], [105, 118], [150, 134], [240, 162], [330, 184], [394, 197], [424, 202]]
 }

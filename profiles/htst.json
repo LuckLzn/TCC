@@ -1,6 +1,6 @@
 {
   "name": "HTST",
-  "description": "Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s, fim 210 °C). FC esperado ~332 s / 199 °C; DTR 15 % com 11,5 °C/min fecha em ~210 °C aos 390 s.",
+  "description": "Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s, fim 210 °C). Curva parte da carga (180 °C), turning point 127 °C aos 60 s; FC esperado ~332 s / 199 °C; DTR 15 % com 11,5 °C/min fecha em ~210 °C aos 390 s.",
   "charge_temp_c": 180,
   "fan_roast_pct": 90,
   "fan_cool_pct": 100,
@@ -14,5 +14,5 @@
   "drop_color_hold_s": 5,
   "drop_color_decay": 1,
   "drop_max_bt_c": 215,
-  "points": [[0, 120], [60, 140], [150, 163], [240, 181], [332, 199], [362, 205]]
+  "points": [[0, 180], [20, 156], [40, 136], [60, 127], [85, 135], [130, 152], [210, 174], [280, 189], [332, 199], [362, 205]]
 }

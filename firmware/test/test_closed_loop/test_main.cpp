@@ -45,6 +45,8 @@ struct RunResult {
   int events = 0;
   float u_charge = 0.0f;     // potência no instante da carga
   float u_min_30s = 1e9f;    // menor potência nos primeiros 30 s após a carga
+  float bt_min = 1e9f;       // vale da BT após a carga (turning point)
+  float t_bt_min = 0.0f;
   float sp_jump_max = 0.0f;  // maior variação do SP entre dois ciclos da torra
 };
 
@@ -113,6 +115,10 @@ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau
     }
     prev_mode = o.heater;
     if (o.state == State::Drying && o.roast_time_s <= 30.0f && u < r.u_min_30s) r.u_min_30s = u;
+    if (o.state == State::Drying && bt < r.bt_min) {
+      r.bt_min = bt;
+      r.t_bt_min = o.roast_time_s;
+    }
     if ((o.state == State::Drying || o.state == State::Maillard) && o.event != RoastEvent::Charge &&
         fabsf(o.sp_c - sp_prev) > r.sp_jump_max)
       r.sp_jump_max = fabsf(o.sp_c - sp_prev);
@@ -177,17 +183,18 @@ void test_robust_to_model_mismatch() {
   TEST_ASSERT_TRUE(r.mean_abs_err <= 3.0f);
 }
 
-// Carga como nas torras de 16 e 17/11/2026: a BT lê o ar quente (≈ 153 °C) e cai
-// ~30 °C. O SP parte da BT e converge para a curva: a resistência não é cortada
-// logo após a carga e o SP não dá saltos.
-void test_charge_transient_keeps_heating() {
+// Carga como nas torras de 16 e 17/11/2026 (a BT lê o ar quente e cai com os grãos
+// frios): a BT acompanha o vale da curva do MTMT (110 °C aos 75 s) e o SP não salta.
+void test_charge_transient_follows_turning_point() {
   const RunResult r = runRoast(profile_mtmt(), 2.6f, 90.0f, 8.0f, true, 90.0f);
   report("MTMT carga real", r);
-  printf("    potencia minima nos 30 s apos a carga = %.1f %% | maior passo do SP = %.2f C\n",
-         r.u_min_30s, r.sp_jump_max);
+  printf("    vale da BT = %.1f C aos %.0f s | potencia minima nos 30 s = %.1f %% | "
+         "maior passo do SP = %.2f C\n",
+         r.bt_min, r.t_bt_min, r.u_min_30s, r.sp_jump_max);
+  const Profile mt = profile_mtmt();
   TEST_ASSERT_TRUE(r.done);
-  TEST_ASSERT_TRUE(r.u_charge > 30.0f);
-  TEST_ASSERT_TRUE(r.u_min_30s > 15.0f);   // não zera a resistência na carga
+  TEST_ASSERT_FLOAT_WITHIN(5.0f, mt.setpoint(mt.turningPointTime()), r.bt_min);
+  TEST_ASSERT_FLOAT_WITHIN(25.0f, mt.turningPointTime(), r.t_bt_min);
   TEST_ASSERT_TRUE(r.sp_jump_max < 2.0f);  // SP sem degrau
   TEST_ASSERT_TRUE(r.mean_abs_err <= 1.5f);
   TEST_ASSERT_FLOAT_WITHIN(0.01f, profile_mtmt().dtr_target, r.dtr);
@@ -208,6 +215,6 @@ int main(int, char**) {
   RUN_TEST(test_ltlt_nominal);
   RUN_TEST(test_robust_to_model_mismatch);
   RUN_TEST(test_fallback_when_crack_is_not_heard);
-  RUN_TEST(test_charge_transient_keeps_heating);
+  RUN_TEST(test_charge_transient_follows_turning_point);
   return UNITY_END();
 }

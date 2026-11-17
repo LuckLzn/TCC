@@ -65,6 +65,11 @@ def validate(p: dict, src: str = "") -> None:
         fail("drop_l_star deve estar entre 0 (desativado) e 100")
     if p["drop_color_hold_s"] < 0:
         fail("drop_color_hold_s não pode ser negativo")
+    # A curva descreve a torra inteira, a partir da carga: o primeiro ponto é a temperatura
+    # de carga e o vale (turning point) faz parte do perfil.
+    if abs(pts[0][1] - p["charge_temp_c"]) > 3:
+        fail(f"a curva deve começar na carga: points[0] = {pts[0][1]} °C, "
+             f"charge_temp_c = {p['charge_temp_c']} °C")
     if max(bt for _, bt in pts) >= 250:
         fail("nenhum ponto pode chegar ao limite de segurança de 250 °C")
 

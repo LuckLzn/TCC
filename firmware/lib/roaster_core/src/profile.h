@@ -42,6 +42,10 @@ struct Profile {
   // Derivada de SP(t) no segmento corrente [°C/s] (usada pelo feedforward).
   float setpointSlope(float t_s) const;
   float endTime() const { return n_points ? points[n_points - 1].t_s : 0.0f; }
+  // Instante do ponto mais baixo da curva (turning point previsto). 0 se a curva não
+  // tem vale. O fim da secagem só é aceito depois dele: a carga pode ser mais quente
+  // que dry_end_temp_c (HTST: carga 180 °C, fim da secagem 155 °C).
+  float turningPointTime() const;
   bool valid() const;
 };
 

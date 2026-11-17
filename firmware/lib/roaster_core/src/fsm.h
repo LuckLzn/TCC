@@ -1,9 +1,10 @@
 // Máquina de Estados Finitos do torrador (RF-06, seção 3.5.3).
 //
 //  IDLE --START--> PREHEAT --CHARGE--> DRYING --BT>=dry_end--> MAILLARD
-//  DRYING: o SP parte da BT no instante da carga e converge para a curva com
-//          constante de tempo charge_tau_s (cai junto com a leitura e depois sobe
-//          com a curva), sem degrau no erro e sem depender de detectar o turning point.
+//  DRYING: a curva do perfil começa na temperatura de carga e já traz o vale do
+//          turning point (ex.: MTMT 155 -> 110 °C aos 75 s). O SP parte da BT medida
+//          e converge para a curva com charge_tau_s (só corrige a diferença entre a
+//          BT na carga e o início da curva). DRY_END só vale depois do vale da curva.
 //  MAILLARD --(armado BT>=fc_arm_temp_c [190 °C] e >=fc_min_pops [2] estalos em fc_window_s [20 s])
 //             ou BT>=fallback ou fim da curva--> DEVELOPMENT
 //  DEVELOPMENT --DTR alvo | cor alvo (L*, ou matiz se L* desativado, por drop_color_hold_s,
@@ -111,14 +112,9 @@ struct FsmConfig {
   float cool_end_c = 50.0f;
   float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
   // Transição da carga: SP = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s).
-  // Torra de 16/11/2026: com o SP saltando para a curva (100 °C) e a BT lendo 153 °C,
-  // o PID zerou a resistência por 17 s. Torra de 17/11/2026: a detecção do turning
-  // point disparou falsa aos 14 s (a leitura oscila com o ar quente) e o SP saltou de
-  // 104 para 153 °C. Com a exponencial não há detecção nem degrau: no MTMT, com 45 s,
-  // o SP cai de ~155 °C, passa por ~135 °C perto de 60 s e sobe junto com a curva.
-  // 45 s: menor IAE no MTMT/LTLT e com modelo errado na simulação, sem zerar a
-  // resistência após a carga (30 s e 60 s comparados em test_closed_loop).
-  float charge_tau_s = 45.0f;
+  // Como a curva começa na temperatura de carga, o offset é pequeno (a BT na carga
+  // difere poucos graus do pré-aquecimento); a exponencial só evita degrau no erro.
+  float charge_tau_s = 20.0f;
   // Proteção contra corte precoce por cor (ensaio de 15/11/2026: sombra/reflexo de um
   // quadro gerou DROP por COLOR 5 s após o FC, com DTR = 0,89 %):
   uint8_t color_confirm_samples = 3;  // amostras de 1 Hz seguidas no alvo (fora zera)

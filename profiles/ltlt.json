@@ -1,6 +1,6 @@
 {
   "name": "LTLT",
-  "description": "Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min, fim 210 °C). FC esperado ~468 s / 196 °C; DTR 22 % com 6,2 °C/min fecha em ~210 °C aos 600 s.",
+  "description": "Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min, fim 210 °C). Curva parte da carga (140 °C), turning point 105 °C aos 85 s; FC esperado ~468 s / 196 °C; DTR 22 % com 6,2 °C/min fecha em ~210 °C aos 600 s.",
   "charge_temp_c": 140,
   "fan_roast_pct": 80,
   "fan_cool_pct": 100,
@@ -14,5 +14,5 @@
   "drop_color_hold_s": 5,
   "drop_color_decay": 1,
   "drop_max_bt_c": 222,
-  "points": [[0, 90], [120, 126], [240, 156], [360, 180], [468, 196], [513, 202]]
+  "points": [[0, 140], [25, 123], [55, 109], [85, 105], [120, 113], [180, 132], [270, 157], [370, 180], [468, 196], [513, 202]]
 }
