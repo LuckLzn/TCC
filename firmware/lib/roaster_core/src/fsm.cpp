@@ -74,11 +74,13 @@ void RoastFsm::resetColorHold() {
 // inválida sempre zera. Corta quando o acumulado atinge drop_color_hold_s E as
 // últimas color_confirm_samples amostras novas estão todas no alvo (uma amostra
 // fora ou câmera inválida zera essa contagem, mesmo com decaimento ativo).
+// Leitura repetida (color_fresh = false) pausa tudo: não soma tempo nem amostra.
 bool RoastFsm::updateColorHold(const FsmInputs& in) {
   float dt = color_last_t_s_ < 0.0f ? 1.0f : in.t_s - color_last_t_s_;
   if (dt < 0.0f) dt = 0.0f;
   if (dt > 2.0f) dt = 2.0f;  // lacuna longa não vira tempo "no alvo" de uma vez
   color_last_t_s_ = in.t_s;
+  if (in.color_valid && !in.color_fresh) return false;  // pausa: estado de cor preservado
 
   bool enabled = true, hit = false;
   if (profile_.drop_l_star > 0.0f) {
@@ -96,7 +98,7 @@ bool RoastFsm::updateColorHold(const FsmInputs& in) {
   }
   if (hit) {
     color_hold_s_ += dt;
-    if (in.color_fresh && color_hits_ < 255) ++color_hits_;
+    if (color_hits_ < 255) ++color_hits_;
   } else {
     color_hold_s_ = profile_.drop_color_decay > 0.0f
                         ? color_hold_s_ - profile_.drop_color_decay * dt

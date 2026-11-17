@@ -65,8 +65,9 @@ struct FsmInputs {
   float hue_deg = 0.0f;
   Fault fault = Fault::None;
   float l_star = 0.0f;        // CIE L* da câmera (só usado com color_valid)
-  // Amostra nova da câmera neste ciclo. false = mesma linha $CAM do ciclo anterior
-  // (fases de 1 Hz desalinhadas): não conta como amostra consecutiva de cor.
+  // Leitura de cor nova neste ciclo. false = cor repetida (mesma janela da câmera do
+  // ciclo anterior, ou janela sem quadro válido): o critério de cor fica pausado,
+  // sem somar nem zerar. color_valid = false (câmera muda por kCamStaleMs) zera.
   bool color_fresh = true;
 
   // Comandos (pulsos de 1 ciclo)

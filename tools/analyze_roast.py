@@ -65,7 +65,10 @@ def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = No
         out["dtr"] = None
 
     before_drop = df if t_drop_abs is None else df[df["t"] <= t_drop_abs]
-    cam = before_drop[before_drop["cam_ok"] == 1].tail(color_samples)
+    cam_rows = before_drop["cam_ok"] == 1
+    if "cam_n" in df.columns:  # só leituras novas: janelas vazias repetem a cor anterior
+        cam_rows &= before_drop["cam_n"] > 0
+    cam = before_drop[cam_rows].tail(color_samples)
     for col in ("hue", "sat", "val", "L", "a", "b"):
         out[f"final_{col}"] = float(cam[col].mean()) if len(cam) else None
 
@@ -74,6 +77,14 @@ def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = No
     if fc_manual_s is not None and out["fc_time_s"] is not None:
         out["fc_manual_s"] = fc_manual_s
         out["fc_error_s"] = out["fc_time_s"] - fc_manual_s
+    # Diagnóstico da câmera durante a torra: cam_nok (sem leitura válida por 3 s),
+    # frame_nok (janela de 1 s sem quadro válido) e lacunas do enlace UART.
+    out["cam_nok_s"] = int((roast["cam_ok"] != 1).sum())
+    if "cam_n" in df.columns:
+        out["cam_frame_nok_s"] = int((roast["cam_n"] == 0).sum())
+        out["cam_no_capture_s"] = int((roast["cam_ntot"] == 0).sum())  # nem um quadro capturado
+        out["cam_link_gap_s"] = int((roast["cam_link_ms"] > 1500).sum()
+                                    + (roast["cam_link_ms"] < 0).sum())
     faults = sorted(set(df["fault"]) - {"NONE", ""})
     out["faults"] = faults
     return out
@@ -109,6 +120,10 @@ def plot_log(df: pd.DataFrame, path: Path, title: str = "") -> None:
     a2.grid(alpha=0.3)
     cam = df["cam_ok"] == 1
     a3.plot(t[cam], df.loc[cam, "hue"], color="#8e5b2c", lw=1.2, label="matiz H [°]")
+    if "cam_n" in df.columns:  # janelas sem quadro válido (cor repetida)
+        nok = cam & (df["cam_n"] == 0)
+        a3.plot(t[nok], df.loc[nok, "hue"], "x", color="#c0392b", ms=4, label="frame_nok")
+        a3.legend(loc="upper right", fontsize=8)
     a3.set_ylabel("H [°]")
     a3.set_xlabel("tempo desde a carga [s]")
     a3.grid(alpha=0.3)

@@ -16,6 +16,9 @@ import pandas as pd
 LOG_COLUMNS = [
     "t_ms", "state", "bt", "sp", "ror", "heater", "fan", "hue", "sat", "val", "L", "a", "b",
     "cam_ok", "pops", "armed", "snr", "event", "drop", "roast_s", "dev_s", "dtr", "fc_s", "fault",
+    # Diagnóstico da câmera (última linha $CAM): quadros válidos e capturados na janela de
+    # 1 s (cam_n = 0: frame_nok, cor repetida), fração de pixels úteis e idade da linha (UART).
+    "cam_n", "cam_ntot", "cam_vf", "cam_link_ms",
 ]
 ROAST_STATES = ("DRYING", "MAILLARD", "DEVELOPMENT")
 

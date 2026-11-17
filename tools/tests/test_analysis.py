@@ -33,16 +33,21 @@ def make_log(path: Path, fc_event="FC", offset=2.0, hue_end=25.0):
         row = {c: 0 for c in LOG_COLUMNS}
         row.update(t_ms=1000 * i + 5000, state=state, bt=sp - offset, sp=sp, event=event,
                    drop="DTR" if event == "DROP" else "", fault="NONE", cam_ok=1,
+                   cam_n=4, cam_ntot=5, cam_vf=0.8, cam_link_ms=200,
                    hue=hue_end if i > 400 else 60.0, L=30.0)
+        if i in (300, 301, 450):  # janelas sem quadro válido: cor repetida, sem cam_nok
+            row.update(cam_n=0, cam_vf=0.0, hue=99.0)
         rows.append(row)
     pd.DataFrame(rows, columns=LOG_COLUMNS).to_csv(path, index=False)
     return path
 
 
 def test_parse_log_line():
-    line = "D," + ",".join(["1000", "DRYING"] + ["1.5"] * 15 + ["", ""] + ["1"] * 4 + ["NONE"])
+    line = "D," + ",".join(["1000", "DRYING"] + ["1.5"] * 15 + ["", ""] + ["1"] * 4 + ["NONE"]
+                           + ["3", "4", "0.85", "120"])
     row = parse_log_line(line)
     assert row["state"] == "DRYING" and row["bt"] == 1.5 and row["event"] == ""
+    assert row["cam_n"] == 3 and row["cam_link_ms"] == 120
     assert parse_log_line("# comentario") is None
     assert parse_log_line("D,1,2") is None
 
@@ -66,6 +71,15 @@ def test_analyze_metrics(tmp_path):
     assert r["mass_loss_pct"] == pytest.approx(15.0)
     assert r["fc_error_s"] == 5
     assert r["final_hue"] == pytest.approx(25.0)
+
+
+def test_analyze_camera_diagnostics(tmp_path):
+    df = load_log(make_log(tmp_path / "c.csv"))
+    r = analyze(df, settle_s=60)
+    assert r["cam_nok_s"] == 0
+    assert r["cam_frame_nok_s"] == 3
+    assert r["cam_link_gap_s"] == 0
+    assert r["final_hue"] == 25.0  # janela repetida (hue=99) fica fora da cor final
 
 
 def test_batch_stats_and_detection_rate(tmp_path):

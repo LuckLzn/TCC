@@ -404,10 +404,16 @@ class SupervisorTorrador(tk.Tk):
                 self.lbl_atuadores.config(text=f"Resistência: {heater_f:.1f} %   |   Soprador: {fan_f:.1f} %")
 
                 cam_ativa = (cam_ok == "1")
-                self.lbl_cam_ok.config(
-                    text="Link Câmera: OK (1)" if cam_ativa else "Link Câmera: SEM SINAL (0)",
-                    foreground="#3fb950" if cam_ativa else "#f85149"
-                )
+                # Colunas extras (firmware novo): cam_n = 0 é janela sem quadro válido,
+                # com a cor anterior mantida; não é falha da câmera.
+                quadro_repetido = len(p) >= 29 and p[25] == "0"
+                if not cam_ativa:
+                    txt, cor = "Link Câmera: SEM LEITURA HÁ 3 s (0)", "#f85149"
+                elif quadro_repetido:
+                    txt, cor = "Link Câmera: OK — quadro repetido", "#d29922"
+                else:
+                    txt, cor = "Link Câmera: OK (1)", "#3fb950"
+                self.lbl_cam_ok.config(text=txt, foreground=cor)
                 self.lbl_hsv.config(text=f"H: {float(hue):.1f}°  S: {float(sat):.2f}  V: {float(val):.2f}")
                 self.lbl_lab.config(text=f"L*: {float(L):.1f}  a*: {float(a):+.1f}  b*: {float(b):+.1f}")
                 if cam_ativa:

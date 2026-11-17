@@ -42,7 +42,9 @@ struct Telemetry {
   float bt = 0, sp = 0, ror = 0, heater = 0, fan = 0;
   bool tc_ok = false;
   bool cam_ok = false;
-  CamSample cam;
+  CamSample cam;              // última leitura válida (mantida nas janelas vazias)
+  CamSample cam_raw;          // última linha $CAM recebida (n_ok, n_tot, frac_valida)
+  uint32_t cam_link_ms = 0;   // idade da última linha $CAM (enlace UART)
   uint8_t pops = 0;
   bool armed = false;
   float snr = 0;
@@ -56,8 +58,10 @@ struct Telemetry {
 SemaphoreHandle_t g_mtx;
 Telemetry g_tel;
 Settings g_settings;
-CamSample g_cam;
-uint32_t g_cam_rx_ms = 0;
+CamSample g_cam;          // última leitura válida (n_ok > 0 e frac_valida >= mínimo)
+CamSample g_cam_raw;      // última linha $CAM recebida, válida ou não
+uint32_t g_cam_rx_ms = 0;     // última linha $CAM íntegra (enlace vivo)
+uint32_t g_cam_good_ms = 0;   // última leitura válida
 uint32_t g_cam_lines = 0, g_cam_bad = 0;
 char g_cam_info[120] = "";  // última linha "#..." enviada pela câmera (resposta a INFO)
 
@@ -241,20 +245,24 @@ void controlTask(void*) {
     }
 
     // 4) Cor
-    CamSample cam;
-    uint32_t cam_rx;
+    CamSample cam, cam_raw;
+    uint32_t cam_rx, cam_good;
     {
       Lock l;
       cam = g_cam;
+      cam_raw = g_cam_raw;
       cam_rx = g_cam_rx_ms;
+      cam_good = g_cam_good_ms;
     }
-    const bool cam_ok =
-        cam_rx != 0 && now - cam_rx < cfg::kCamStaleMs && cam.valid_frac >= cfg::kCamMinValidFrac;
+    // cam_ok indica falha real (sem leitura válida há kCamStaleMs), não um quadro ruim.
+    const bool cam_ok = cam_good != 0 && now - cam_good < cfg::kCamStaleMs;
+    const uint32_t cam_link_ms = cam_rx != 0 ? now - cam_rx : UINT32_MAX;
     in.color_valid = cam_ok;
     in.hue_deg = cam.h;
     in.l_star = cam.l;  // critério principal de corte por cor (drop_l_star)
-    // Câmera e ControlTask rodam a 1 Hz em relógios independentes: uma linha $CAM
-    // repetida não pode contar como nova amostra consecutiva de cor na FSM.
+    // Só leitura nova conta para o critério de cor: janela vazia da câmera (mantém a
+    // cor anterior) e a mesma janela lida em 2 ciclos (relógios de 1 Hz independentes)
+    // pausam o integrador da FSM.
     in.color_fresh = cam.cam_ms != last_cam_ms;
     last_cam_ms = cam.cam_ms;
 
@@ -334,6 +342,8 @@ void controlTask(void*) {
       g_tel.tc_ok = tc_ok;
       g_tel.cam_ok = cam_ok;
       g_tel.cam = cam;
+      g_tel.cam_raw = cam_raw;
+      g_tel.cam_link_ms = cam_link_ms;
       g_tel.pops = static_cast<uint8_t>(in.pops_in_window);
       g_tel.armed = o.crack_armed;
       g_tel.snr = g_audio_snr_peak;  // pico do último ~1 s, comparável a crack_threshold
@@ -431,8 +441,13 @@ void camRxTask(void*) {
         CamSample s;
         if (parseCamLine(line, s)) {
           Lock l;
-          g_cam = s;
-          g_cam_rx_ms = millis();
+          const uint32_t t = millis();
+          g_cam_raw = s;
+          g_cam_rx_ms = t;
+          if (s.fresh(cfg::kCamMinValidFrac)) {  // janela vazia (frame_nok) mantém a anterior
+            g_cam = s;
+            g_cam_good_ms = t;
+          }
           g_cam_lines++;
         } else if (n > 0 && line[0] == '$') {
           Lock l;
@@ -458,17 +473,19 @@ void camRxTask(void*) {
 void printHeader() {
   Serial.println(
       "H,t_ms,state,bt,sp,ror,heater,fan,hue,sat,val,L,a,b,cam_ok,pops,armed,snr,event,drop,"
-      "roast_s,dev_s,dtr,fc_s,fault");
+      "roast_s,dev_s,dtr,fc_s,fault,cam_n,cam_ntot,cam_vf,cam_link_ms");
 }
 
 void printLogLine(const Telemetry& t) {
   Serial.printf(
       "D,%lu,%s,%.2f,%.2f,%.2f,%.1f,%.1f,%.2f,%.4f,%.4f,%.2f,%.2f,%.2f,%d,%u,%d,%.2f,%s,%s,%.1f,"
-      "%.1f,%.4f,%.1f,%s\n",
+      "%.1f,%.4f,%.1f,%s,%u,%u,%.3f,%ld\n",
       static_cast<unsigned long>(t.t_ms), stateName(t.state), t.bt, t.sp, t.ror, t.heater, t.fan,
       t.cam.h, t.cam.s, t.cam.v, t.cam.l, t.cam.a, t.cam.b, t.cam_ok ? 1 : 0, t.pops,
       t.armed ? 1 : 0, t.snr, eventName(t.event), dropReasonName(t.drop), t.roast_s, t.dev_s, t.dtr,
-      t.fc_s, faultName(t.fault));
+      t.fc_s, faultName(t.fault), static_cast<unsigned>(t.cam_raw.frames),
+      static_cast<unsigned>(t.cam_raw.frames_total), t.cam_raw.valid_frac,
+      t.cam_link_ms == UINT32_MAX ? -1L : static_cast<long>(t.cam_link_ms));
 }
 
 void printStatus() {
@@ -494,9 +511,13 @@ void printStatus() {
                 s.crack_threshold, s.crack_band_over_low, g_audio_ok, g_audio_fs,
                 static_cast<unsigned long>(dimmer::zeroCrossCount()),
                 static_cast<long>(s.zc_offset_us));
-  Serial.printf("# camera ok=%d linhas=%lu erros=%lu H=%.1f | modo=%s\n", t.cam_ok,
-                static_cast<unsigned long>(lines), static_cast<unsigned long>(bad), t.cam.h,
-                s.artisan_mode ? "ARTISAN" : "LOG");
+  Serial.printf(
+      "# camera ok=%d linhas=%lu erros=%lu H=%.1f L=%.1f | ultima janela n_ok=%u n_tot=%u vf=%.2f "
+      "ha %ld ms | modo=%s\n",
+      t.cam_ok, static_cast<unsigned long>(lines), static_cast<unsigned long>(bad), t.cam.h, t.cam.l,
+      static_cast<unsigned>(t.cam_raw.frames), static_cast<unsigned>(t.cam_raw.frames_total),
+      t.cam_raw.valid_frac, t.cam_link_ms == UINT32_MAX ? -1L : static_cast<long>(t.cam_link_ms),
+      s.artisan_mode ? "ARTISAN" : "LOG");
   if (info[0]) Serial.println(info);
 }
 

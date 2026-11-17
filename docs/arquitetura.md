@@ -187,8 +187,14 @@ zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
 
 ## Visão (RF-05)
 
-- A ESP32-CAM captura em QVGA RGB565 a 2 Hz. A média da ROI (amostrando 1 de cada 2 pixels em x e y)
-  descarta pixels estourados (> 245) e muito escuros (< 15); `valid_frac` é a fração aproveitada.
+- A ESP32-CAM captura quadros QVGA RGB565 continuamente. A média da ROI (amostrando 1 de cada 2
+  pixels em x e y) descarta pixels estourados (> 245) e muito escuros (< 15, ou seja V < 0,06 —
+  grãos escuros com V ≈ 0,3 continuam aproveitados); `valid_frac` é a fração aproveitada.
+- Quadros com `valid_frac ≥ 0,2` entram numa janela fixa de 1 s; com 4 ou mais, o quadro mais claro
+  e o mais escuro (L\*) são descartados antes da média em RGB. HSV e CIELAB são calculados uma vez
+  por janela e a linha `$CAM` sai a 1 Hz, como a malha de controle.
+- Janela sem quadro válido (`n_ok = 0`, *frame_nok*) repete a cor da última janela válida: o
+  controlador mantém a leitura e a FSM só pausa o critério de cor.
 - Conversão para HSV e CIELAB (D65). **L\*** é o critério principal de corte; o matiz fica como
   alternativa e registro.
 - Todos os parâmetros do sensor (AWB, AEC, AGC, exposição, ganho, brilho, contraste, saturação,
@@ -197,7 +203,9 @@ zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
 - AWB, AEC e AGC devem ficar **travados** durante a torra (`LOCK` ou exposição fixa com `EXP`),
   porque correção automática falsearia a evolução da cor. Se a configuração salva tiver `aec=1`, a
   câmera faz automático por 3 s e trava a cada boot.
-- No controlador, a amostra de cor só vale se tiver menos de 3 s e `valid_frac ≥ 0,2` (`cam_ok`).
+- No controlador, `cam_ok = 0` só quando não chega leitura válida por 3 s (câmera parada, UART
+  caída ou ROI sem pixels úteis de forma persistente) — e aí o critério de cor é zerado. Uma janela
+  vazia isolada não derruba `cam_ok`.
 - Interface web de ajuste (`CAM_WIFI_DEBUG=1`): rede `torrador-cam`, página `http://192.168.4.1/`
   com vídeo ao vivo (porta 81, `/stream`), ROI arrastável, histograma, valores medidos, controles de
   todos os parâmetros, travar/salvar e foto em JPEG (`/snap`).
@@ -205,7 +213,9 @@ zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
 ## Protocolos
 
 ### Câmera → controlador (UART, 115200 8N1)
-`$CAM,<ms>,<H>,<S>,<V>,<L>,<a>,<b>,<frac_valida>*HH`, com checksum XOR no estilo NMEA.
+`$CAM,<ms>,<H>,<S>,<V>,<L>,<a>,<b>,<frac_valida>,<n_ok>,<n_tot>*HH`, com checksum XOR no estilo
+NMEA. `n_ok` = quadros válidos usados na janela de 1 s, `n_tot` = quadros capturados. O formato
+antigo, sem os dois últimos campos, ainda é aceito.
 Linhas que começam com `#` são respostas da câmera (ex.: `INFO`) e aparecem no `STATUS`.
 
 ### Controlador → câmera
@@ -215,7 +225,16 @@ Linhas que começam com `#` são respostas da câmera (ex.: `INFO`) e aparecem n
 
 ### USB: modo LOG (padrão)
 Cabeçalho `H,...` e uma linha `D,...` por segundo:
-`t_ms,state,bt,sp,ror,heater,fan,hue,sat,val,L,a,b,cam_ok,pops,armed,snr,event,drop,roast_s,dev_s,dtr,fc_s,fault`
+`t_ms,state,bt,sp,ror,heater,fan,hue,sat,val,L,a,b,cam_ok,pops,armed,snr,event,drop,roast_s,dev_s,dtr,fc_s,fault,cam_n,cam_ntot,cam_vf,cam_link_ms`
+
+As cores (`hue`…`b`) são sempre a última leitura válida. Diagnóstico da câmera:
+
+| Sintoma no log | Causa |
+|---|---|
+| `cam_n = 0` com `cam_ntot > 0` | quadros capturados, mas sem pixels úteis (ROI/exposição/LED) |
+| `cam_n = 0` com `cam_ntot = 0` | a câmera não capturou nada na janela (travada, `LOCK`, vídeo web disputando o sensor) |
+| `cam_link_ms > 1500` ou `-1` | linhas `$CAM` não chegam (fiação, alimentação, câmera reiniciando) |
+| `cam_ok = 0` | nenhuma leitura válida há 3 s: falha real |
 
 ### USB: modo ARTISAN (`MODE;ARTISAN`)
 Emulação TC4. No Artisan: *Config → Device → TC4*, 115200 baud, canais `CHAN;1200`.

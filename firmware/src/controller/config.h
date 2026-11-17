@@ -53,7 +53,9 @@ constexpr uint8_t kFanLedcChannel = 0;
 constexpr uint32_t kAudioFs = 87500;
 constexpr uint32_t kAudioBlock = 512;  // ~5,9 ms por bloco a ~87 kHz (n da FFT = 512, ~170 Hz/bin)
 
-// Câmera: amostra considerada velha após este tempo
+// Câmera: cam_ok = 0 só se não chegar leitura válida por este tempo (câmera parada,
+// UART caída ou ROI sem pixels úteis de forma persistente). Janelas isoladas sem
+// quadro válido (n_ok = 0) mantêm a última cor e só pausam o critério de cor da FSM.
 constexpr uint32_t kCamStaleMs = 3000;
 constexpr float kCamMinValidFrac = 0.2f;
 

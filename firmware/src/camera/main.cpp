@@ -6,8 +6,9 @@
 // média aparada sem o quadro mais claro e o mais escuro quando há >= 4 quadros).
 // Ao fechar a janela, converte uma única vez para HSV e CIELAB e envia ao
 // controlador pela UART0 (GPIO1 TX / GPIO3 RX), a 1 Hz como a ControlTask:
-//   $CAM,<ms>,<H>,<S>,<V>,<L>,<a>,<b>,<frac_valida>*HH
-// Janela sem nenhum quadro válido sai com frac_valida = 0 (cam_ok = 0 no controlador).
+//   $CAM,<ms>,<H>,<S>,<V>,<L>,<a>,<b>,<frac_valida>,<n_ok>,<n_tot>*HH
+// Janela sem quadro válido (n_ok = 0, "frame_nok") repete a cor da última janela válida
+// com frac_valida = 0: o controlador mantém a leitura anterior e não a conta como nova.
 //
 // Todos os parâmetros do sensor ficam numa tabela (g_params): a mesma tabela
 // alimenta os comandos da UART, a interface web, a gravação na NVS e o status.
@@ -272,9 +273,10 @@ struct RoiStats {
   uint8_t r, g, b;    // cor média válida, para o quadrado de amostra
 };
 RoiStats g_stats = {};
-CamSample g_last;  // última leitura consolidada (a mesma enviada pela UART)
+CamSample g_last;  // última janela com quadro válido (cor repetida nas janelas vazias)
 ColorWindow g_window;
 uint32_t g_win_start_ms = 0;
+uint16_t g_win_captured = 0;  // quadros capturados na janela (válidos ou não)
 
 // Mede um quadro: cor média válida da ROI (0..255) e fração de pixels úteis.
 // Devolve false se não houve quadro ou se a ROI ficou toda estourada/escura.
@@ -290,6 +292,7 @@ bool measureFrame(float& r, float& g, float& b, float& valid_frac) {
       esp_camera_fb_return(fb);
       return false;
     }
+    if (g_win_captured < 0xFFFF) ++g_win_captured;
     size_t x0, y0, x1, y1;
     roiPixels(fb, x0, y0, x1, y1);
     uint32_t n = 0, hi = 0, lo = 0;
@@ -330,8 +333,9 @@ bool measureFrame(float& r, float& g, float& b, float& valid_frac) {
 
 // Fecha a janela de 1 s: HSV/LAB calculados uma única vez a partir da média
 // (aparada) dos quadros válidos, envia a linha $CAM e zera os acumuladores.
+// Janela vazia repete a última cor válida com n_ok = 0 e frac_valida = 0.
 void publishWindow(uint32_t now) {
-  CamSample s;
+  CamSample s = g_last;
   s.cam_ms = now;
   float r, g, b, vf;
   if (g_window.result(r, g, b, vf)) {
@@ -344,9 +348,15 @@ void publishWindow(uint32_t now) {
     s.a = lab.a;
     s.b = lab.b;
     s.valid_frac = vf;
-  }  // sem quadro válido na janela: valid_frac = 0 -> cam_ok = 0 no controlador
+    s.frames = static_cast<uint16_t>(g_window.frames() > 0xFFFF ? 0xFFFF : g_window.frames());
+    g_last = s;  // só janela com quadro válido atualiza a leitura mantida
+  } else {
+    s.valid_frac = 0.0f;
+    s.frames = 0;
+  }
+  s.frames_total = g_win_captured;
   g_window.reset();
-  g_last = s;
+  g_win_captured = 0;
   char buf[160];
   if (formatCamLine(s, buf, sizeof(buf))) Serial.print(buf);
 }
@@ -597,6 +607,7 @@ void setup() {
 #endif
   printInfo();
   g_window.reset();
+  g_win_captured = 0;
   g_win_start_ms = millis();
 }
 

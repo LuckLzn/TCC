@@ -14,9 +14,10 @@ uint8_t nmeaChecksum(const char* begin, const char* end) {
 
 size_t formatCamLine(const CamSample& s, char* buf, size_t len) {
   char body[128];
-  const int n = snprintf(body, sizeof(body), "CAM,%lu,%.2f,%.4f,%.4f,%.2f,%.2f,%.2f,%.3f",
+  const int n = snprintf(body, sizeof(body), "CAM,%lu,%.2f,%.4f,%.4f,%.2f,%.2f,%.2f,%.3f,%u,%u",
                          static_cast<unsigned long>(s.cam_ms), s.h, s.s, s.v, s.l, s.a, s.b,
-                         s.valid_frac);
+                         s.valid_frac, static_cast<unsigned>(s.frames),
+                         static_cast<unsigned>(s.frames_total));
   if (n <= 0 || static_cast<size_t>(n) >= sizeof(body)) return 0;
   const uint8_t ck = nmeaChecksum(body, body + n);
   const int m = snprintf(buf, len, "$%s*%02X\n", body, ck);
@@ -44,11 +45,22 @@ bool parseCamLine(const char* line, CamSample& out) {
 
   unsigned long ms = 0;
   CamSample s;
+  unsigned n_ok = 1, n_tot = 1;
   int consumed = 0;
-  const int got = sscanf(body, "%lu,%f,%f,%f,%f,%f,%f,%f%n", &ms, &s.h, &s.s, &s.v, &s.l, &s.a,
-                         &s.b, &s.valid_frac, &consumed);
-  if (got != 8 || static_cast<size_t>(consumed) != blen) return false;
+  int got = sscanf(body, "%lu,%f,%f,%f,%f,%f,%f,%f,%u,%u%n", &ms, &s.h, &s.s, &s.v, &s.l, &s.a,
+                   &s.b, &s.valid_frac, &n_ok, &n_tot, &consumed);
+  if (got != 10 || static_cast<size_t>(consumed) != blen) {
+    // Formato antigo (8 campos): cada linha é um quadro.
+    n_ok = n_tot = 1;
+    consumed = 0;
+    got = sscanf(body, "%lu,%f,%f,%f,%f,%f,%f,%f%n", &ms, &s.h, &s.s, &s.v, &s.l, &s.a, &s.b,
+                 &s.valid_frac, &consumed);
+    if (got != 8 || static_cast<size_t>(consumed) != blen) return false;
+  }
+  if (n_ok > 0xFFFF || n_tot > 0xFFFF) return false;
   s.cam_ms = static_cast<uint32_t>(ms);
+  s.frames = static_cast<uint16_t>(n_ok);
+  s.frames_total = static_cast<uint16_t>(n_tot);
   out = s;
   return true;
 }

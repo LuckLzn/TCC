@@ -270,13 +270,47 @@ void test_color_requires_consecutive_samples() {
   TEST_ASSERT_EQUAL(0, o.color_hits);
   sample(19.0f);
   sample(19.0f);
-  o = sample(19.0f, true, false);  // mesma linha $CAM: não conta como 3ª amostra
+  o = sample(25.0f, true, false);  // cor repetida (frame_nok): pausa, não zera
+  TEST_ASSERT_TRUE(o.state == State::Development);
+  TEST_ASSERT_EQUAL(2, o.color_hits);
+  o = sample(19.0f, true, false);  // nem conta como 3ª amostra
   TEST_ASSERT_TRUE(o.state == State::Development);
   TEST_ASSERT_EQUAL(2, o.color_hits);
   o = sample(19.0f);
   TEST_ASSERT_TRUE(o.state == State::Cooling);
   TEST_ASSERT_TRUE(o.event == RoastEvent::Drop);
   TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
+}
+
+// Janelas sem quadro válido (cor repetida) pausam o tempo acumulado no alvo: 2 s no
+// alvo + 3 s repetidos + 3 s no alvo cortam só ao completar 5 s de leituras novas.
+void test_color_hold_paused_on_repeated_reading() {
+  Harness h;
+  Profile p = profile_mtmt();  // L* 52,5, hold 5 s, decaimento 1
+  h.fsm.setProfile(p);
+  toDevelopment(h);
+  h.in.color_valid = true;
+  h.in.l_star = 60.0f;
+  while (h.tick().dtr < 0.12f) TEST_ASSERT_TRUE(h.fsm.state() == State::Development);
+  h.in.l_star = 52.0f;
+  h.tick();
+  FsmOutputs o = h.tick();
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 2.0f, o.color_hold_s);
+  for (int i = 0; i < 3; ++i) {
+    h.in.l_star = 52.0f;
+    h.in.color_fresh = false;
+    o = h.tick();
+    TEST_ASSERT_TRUE(o.state == State::Development);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 2.0f, o.color_hold_s);
+  }
+  int ticks = 0;
+  while (h.fsm.state() == State::Development && ticks < 10) {
+    h.in.l_star = 52.0f;
+    o = h.tick();
+    ticks++;
+  }
+  TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
+  TEST_ASSERT_EQUAL(3, ticks);
 }
 
 // Reproduz o ensaio de 15/11/2026: cor no alvo logo após o FC não corta antes de
@@ -372,6 +406,7 @@ int main(int, char**) {
   RUN_TEST(test_drop_by_l_star_with_decay);
   RUN_TEST(test_color_requires_consecutive_samples);
   RUN_TEST(test_color_min_dtr_lock);
+  RUN_TEST(test_color_hold_paused_on_repeated_reading);
   RUN_TEST(test_fault_from_any_state_and_reset);
   RUN_TEST(test_step_test_manual_and_abort);
   RUN_TEST(test_invalid_profile_does_not_start);
