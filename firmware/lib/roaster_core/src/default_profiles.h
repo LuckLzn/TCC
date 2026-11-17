@@ -13,62 +13,62 @@ inline Profile makeProfile(const char* name, const ProfilePoint* pts, size_t n) 
   return p;
 }
 
-// Alta temperatura, curto tempo. Valores iniciais: conferir com Debona (2021) e ajustar após a Fase 1.
+// Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s, fim 210 °C). FC esperado ~332 s / 199 °C; DTR 15 % com 11,5 °C/min fecha em ~210 °C aos 390 s.
 inline Profile profile_htst() {
-  static const ProfilePoint pts[] = {{0.000f, 110.000f}, {60.000f, 135.000f}, {180.000f, 165.000f}, {300.000f, 192.000f}, {360.000f, 202.000f}, {420.000f, 210.000f}};
+  static const ProfilePoint pts[] = {{0.000f, 120.000f}, {60.000f, 140.000f}, {150.000f, 163.000f}, {240.000f, 181.000f}, {332.000f, 199.000f}, {362.000f, 205.000f}};
   Profile p = makeProfile("HTST", pts, 6);
-  p.charge_temp_c = 170.000f;
-  p.fan_roast_pct = 85.000f;
+  p.charge_temp_c = 180.000f;
+  p.fan_roast_pct = 90.000f;
   p.fan_cool_pct = 100.000f;
-  p.dry_end_temp_c = 160.000f;
-  p.fc_arm_temp_c = 190.000f;
-  p.fc_fallback_temp_c = 212.000f;
-  p.dev_ror_c_per_min = 8.000f;
-  p.dtr_target = 0.160f;
-  p.drop_l_star = 0.000f;
+  p.dry_end_temp_c = 155.000f;
+  p.fc_arm_temp_c = 188.000f;
+  p.fc_fallback_temp_c = 202.000f;
+  p.dev_ror_c_per_min = 11.500f;
+  p.dtr_target = 0.150f;
+  p.drop_l_star = 52.500f;
   p.drop_hue_deg = 0.000f;
   p.drop_color_hold_s = 5.000f;
-  p.drop_max_bt_c = 222.000f;
+  p.drop_max_bt_c = 215.000f;
   p.drop_color_decay = 1.000f;
   return p;
 }
 
-// Média temperatura, médio tempo (perfil de equilíbrio para cafés especiais). Valores iniciais: conferir com Debona (2021).
+// Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min, fim 210 °C). FC esperado ~394 s / 197 °C; DTR 18 % com 9,2 °C/min fecha em ~210 °C aos 480 s.
 inline Profile profile_mtmt() {
-  static const ProfilePoint pts[] = {{0.000f, 110.000f}, {120.000f, 135.000f}, {300.000f, 162.000f}, {480.000f, 192.000f}, {540.000f, 201.000f}, {600.000f, 208.000f}};
+  static const ProfilePoint pts[] = {{0.000f, 100.000f}, {120.000f, 140.000f}, {240.000f, 170.000f}, {330.000f, 186.000f}, {394.000f, 197.000f}, {424.000f, 202.000f}};
   Profile p = makeProfile("MTMT", pts, 6);
   p.charge_temp_c = 155.000f;
   p.fan_roast_pct = 85.000f;
   p.fan_cool_pct = 100.000f;
-  p.dry_end_temp_c = 160.000f;
+  p.dry_end_temp_c = 158.000f;
   p.fc_arm_temp_c = 190.000f;
-  p.fc_fallback_temp_c = 212.000f;
-  p.dev_ror_c_per_min = 6.000f;
-  p.dtr_target = 0.200f;
+  p.fc_fallback_temp_c = 203.000f;
+  p.dev_ror_c_per_min = 9.200f;
+  p.dtr_target = 0.180f;
   p.drop_l_star = 52.500f;
   p.drop_hue_deg = 0.000f;
   p.drop_color_hold_s = 5.000f;
-  p.drop_max_bt_c = 222.000f;
+  p.drop_max_bt_c = 218.000f;
   p.drop_color_decay = 1.000f;
   return p;
 }
 
-// Baixa temperatura, longo tempo. Valores iniciais: conferir com Debona (2021).
+// Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min, fim 210 °C). FC esperado ~468 s / 196 °C; DTR 22 % com 6,2 °C/min fecha em ~210 °C aos 600 s.
 inline Profile profile_ltlt() {
-  static const ProfilePoint pts[] = {{0.000f, 85.000f}, {180.000f, 125.000f}, {420.000f, 155.000f}, {660.000f, 182.000f}, {780.000f, 196.000f}, {840.000f, 202.000f}, {900.000f, 206.000f}};
-  Profile p = makeProfile("LTLT", pts, 7);
+  static const ProfilePoint pts[] = {{0.000f, 90.000f}, {120.000f, 126.000f}, {240.000f, 156.000f}, {360.000f, 180.000f}, {468.000f, 196.000f}, {513.000f, 202.000f}};
+  Profile p = makeProfile("LTLT", pts, 6);
   p.charge_temp_c = 140.000f;
-  p.fan_roast_pct = 85.000f;
+  p.fan_roast_pct = 80.000f;
   p.fan_cool_pct = 100.000f;
   p.dry_end_temp_c = 160.000f;
   p.fc_arm_temp_c = 190.000f;
-  p.fc_fallback_temp_c = 212.000f;
-  p.dev_ror_c_per_min = 4.000f;
+  p.fc_fallback_temp_c = 205.000f;
+  p.dev_ror_c_per_min = 6.200f;
   p.dtr_target = 0.220f;
-  p.drop_l_star = 0.000f;
+  p.drop_l_star = 52.500f;
   p.drop_hue_deg = 0.000f;
   p.drop_color_hold_s = 5.000f;
-  p.drop_max_bt_c = 220.000f;
+  p.drop_max_bt_c = 222.000f;
   p.drop_color_decay = 1.000f;
   return p;
 }

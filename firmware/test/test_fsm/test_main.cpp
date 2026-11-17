@@ -14,7 +14,7 @@ struct Harness {
   FsmOutputs out;
   float t = 0.0f;
 
-  Harness() {
+  explicit Harness(const FsmConfig& cfg = FsmConfig()) : fsm(cfg) {
     fsm.setProfile(profile_mtmt());
     in.bt_c = 25.0f;
   }
@@ -66,8 +66,9 @@ void test_full_roast_with_acoustic_first_crack() {
   TEST_ASSERT_TRUE(o.state == State::Maillard);
   TEST_ASSERT_FALSE(o.crack_armed);
 
-  // Avança até t_roast = 480 s e sobe a BT acima de fc_arm_temp_c (190 °C): FC homologado.
-  while (h.t - t_charge < 480.0f) {
+  // Avança até t_roast = 380 s (antes do fim da curva) e sobe a BT acima de
+  // fc_arm_temp_c (190 °C): FC homologado.
+  while (h.t - t_charge < 380.0f) {
     h.in.pops_in_window = 0;
     h.tick();
   }
@@ -81,30 +82,31 @@ void test_full_roast_with_acoustic_first_crack() {
   TEST_ASSERT_TRUE(o.event == RoastEvent::FirstCrack);
   TEST_ASSERT_TRUE(o.state == State::Development);
   const float fc = o.fc_time_s;
-  TEST_ASSERT_FLOAT_WITHIN(1.0f, 482.0f, fc);
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, 382.0f, fc);
   TEST_ASSERT_EQUAL_FLOAT(196.0f, o.sp_c);  // SP re-ancorado na BT do FC
 
-  // Após 60 s o SP subiu dev_ror (6 °C/min).
+  // Após 60 s o SP subiu dev_ror (°C/min do perfil).
+  const Profile mt = profile_mtmt();
   h.in.pops_in_window = 0;
   for (int i = 0; i < 59; ++i) h.tick();
   o = h.tick();
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 202.0f, o.sp_c);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 196.0f + mt.dev_ror_c_per_min, o.sp_c);
 
-  // Corte pelo DTR: t_dev = 0,2 * fc / 0,8
-  const float t_dev = 0.2f * fc / 0.8f;
+  // Corte pelo DTR: t_dev = DTR * fc / (1 - DTR)
+  const float t_dev = mt.dtr_target * fc / (1.0f - mt.dtr_target);
   while (h.fsm.state() == State::Development) o = h.tick();
   TEST_ASSERT_TRUE(o.event == RoastEvent::Drop);
   TEST_ASSERT_TRUE(o.drop_reason == DropReason::Dtr);
   TEST_ASSERT_TRUE(o.heater == HeaterMode::Off);
   TEST_ASSERT_EQUAL_FLOAT(100.0f, o.fan_pct);
   TEST_ASSERT_FLOAT_WITHIN(1.01f, t_dev, o.dev_time_s);
-  TEST_ASSERT_FLOAT_WITHIN(0.005f, 0.20f, o.dtr);
+  TEST_ASSERT_FLOAT_WITHIN(0.005f, mt.dtr_target, o.dtr);
 
   h.in.bt_c = 49.0f;
   o = h.tick();
   TEST_ASSERT_TRUE(o.state == State::Done);
   TEST_ASSERT_TRUE(o.event == RoastEvent::CoolEnd);
-  TEST_ASSERT_FLOAT_WITHIN(0.005f, 0.20f, o.dtr);  // tempos do lote ficam congelados
+  TEST_ASSERT_FLOAT_WITHIN(0.005f, mt.dtr_target, o.dtr);  // tempos do lote ficam congelados
 }
 
 void test_fallback_first_crack_by_temperature() {
@@ -127,7 +129,7 @@ void test_fallback_first_crack_by_temperature() {
   h2.tick();
   h2.in.cmd_charge = true;
   h2.tick();
-  h2.in.bt_c = 205.0f;
+  h2.in.bt_c = profile_mtmt().fc_fallback_temp_c - 3.0f;
   while (h2.fsm.state() != State::Development && h2.t < 1000.0f) o = h2.tick();
   TEST_ASSERT_TRUE(o.event == RoastEvent::FirstCrackFallback);
   TEST_ASSERT_FLOAT_WITHIN(1.0f, profile_mtmt().endTime(), o.fc_time_s);
@@ -154,13 +156,14 @@ void test_drop_by_color_and_max_temp() {
   h.in.hue_deg = 19.0f;
   FsmOutputs o = h.tick();
   TEST_ASSERT_TRUE(o.state == State::Development);  // precisa de drop_color_hold_s no alvo
+  // Cor no alvo desde o FC: o corte só sai quando o DTR atinge color_min_dtr (10 %).
   int ticks = 1;
-  while (h.fsm.state() == State::Development && ticks < 20) {
+  while (h.fsm.state() == State::Development && ticks < 200) {
     o = h.tick();
     ticks++;
   }
   TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
-  TEST_ASSERT_TRUE(ticks >= 5 && ticks <= 6);
+  TEST_ASSERT_TRUE(o.dtr >= 0.10f && o.dtr < 0.105f);
 
   Harness h2;
   h2.in.cmd_start = true;
@@ -195,12 +198,14 @@ void test_drop_by_l_star_with_decay() {
   h.in.hue_deg = 5.0f;   // matiz é ignorado quando drop_l_star > 0
   h.in.l_star = 60.0f;   // acima do alvo (52,5): não corta
   for (int i = 0; i < 10; ++i) TEST_ASSERT_TRUE(h.tick().state == State::Development);
+  while (h.tick().dtr < 0.10f) TEST_ASSERT_TRUE(h.fsm.state() == State::Development);
   // 3 s no alvo, 1 s fora (decai 1 s), depois no alvo até completar 5 s.
   h.in.l_star = 52.0f;
   for (int i = 0; i < 3; ++i) h.tick();
   h.in.l_star = 54.0f;
   FsmOutputs o = h.tick();
   TEST_ASSERT_FLOAT_WITHIN(0.01f, 2.0f, o.color_hold_s);
+  TEST_ASSERT_EQUAL(0, o.color_hits);  // o decaimento preserva o tempo, não a sequência
   h.in.l_star = 52.0f;
   int ticks = 0;
   while (h.fsm.state() == State::Development && ticks < 20) {
@@ -210,6 +215,105 @@ void test_drop_by_l_star_with_decay() {
   TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
   TEST_ASSERT_EQUAL(3, ticks);
   // Sem l_star (0 = câmera não enviou), o L* nunca é considerado no alvo.
+}
+
+// Leva o harness até a DEVELOPMENT por FC acústico aos ~400 s de torra.
+static void toDevelopment(Harness& h) {
+  h.in.cmd_start = true;
+  h.tick();
+  h.in.cmd_charge = true;
+  h.tick();
+  h.in.bt_c = 185.0f;
+  for (int i = 0; i < 400; ++i) h.tick();
+  h.in.bt_c = 200.0f;
+  h.in.pops_in_window = 4;
+  h.tick();
+  h.in.pops_in_window = 0;
+  TEST_ASSERT_TRUE(h.fsm.state() == State::Development);
+}
+
+static Profile hueOnlyProfile() {
+  Profile p = profile_mtmt();
+  p.drop_l_star = 0.0f;
+  p.drop_hue_deg = 20.0f;
+  p.drop_color_hold_s = 0.0f;  // isola a confirmação por amostras consecutivas
+  p.drop_color_decay = 0.0f;
+  return p;
+}
+
+// Matiz no alvo precisa de 3 amostras seguidas; uma fora, câmera inválida ou uma
+// linha $CAM repetida (color_fresh = false) não completam a sequência.
+void test_color_requires_consecutive_samples() {
+  Harness h;
+  h.fsm.setProfile(hueOnlyProfile());
+  toDevelopment(h);
+  h.in.color_valid = true;
+  h.in.hue_deg = 30.0f;
+  while (h.tick().dtr < 0.12f) TEST_ASSERT_TRUE(h.fsm.state() == State::Development);
+
+  auto sample = [&h](float hue, bool valid = true, bool fresh = true) {
+    h.in.hue_deg = hue;
+    h.in.color_valid = valid;
+    h.in.color_fresh = fresh;
+    return h.tick();
+  };
+  sample(19.0f);
+  FsmOutputs o = sample(19.0f);
+  TEST_ASSERT_TRUE(o.state == State::Development);
+  TEST_ASSERT_EQUAL(2, o.color_hits);
+  o = sample(25.0f);  // quadro acima do limiar: zera a contagem
+  TEST_ASSERT_EQUAL(0, o.color_hits);
+  sample(19.0f);
+  sample(19.0f);
+  o = sample(19.0f, false);  // câmera inválida: zera
+  TEST_ASSERT_TRUE(o.state == State::Development);
+  TEST_ASSERT_EQUAL(0, o.color_hits);
+  sample(19.0f);
+  sample(19.0f);
+  o = sample(19.0f, true, false);  // mesma linha $CAM: não conta como 3ª amostra
+  TEST_ASSERT_TRUE(o.state == State::Development);
+  TEST_ASSERT_EQUAL(2, o.color_hits);
+  o = sample(19.0f);
+  TEST_ASSERT_TRUE(o.state == State::Cooling);
+  TEST_ASSERT_TRUE(o.event == RoastEvent::Drop);
+  TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
+}
+
+// Reproduz o ensaio de 15/11/2026: cor no alvo logo após o FC não corta antes de
+// DTR >= 10 %; com color_min_dtr = 0 o corte sairia na 3ª amostra.
+void test_color_min_dtr_lock() {
+  Harness h;
+  h.fsm.setProfile(hueOnlyProfile());
+  toDevelopment(h);
+  h.in.color_valid = true;
+  h.in.hue_deg = 10.0f;
+  FsmOutputs o;
+  for (int i = 0; i < 5; ++i) {
+    o = h.tick();
+    TEST_ASSERT_TRUE(o.state == State::Development);  // 5 s após o FC (DTR ~1 %)
+  }
+  TEST_ASSERT_TRUE(o.dtr < 0.02f);
+  int ticks = 0;
+  while (h.fsm.state() == State::Development && ticks < 200) {
+    o = h.tick();
+    if (o.state == State::Development) TEST_ASSERT_TRUE(o.dtr < 0.10f);
+    ticks++;
+  }
+  TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
+  TEST_ASSERT_TRUE(o.dtr >= 0.10f && o.dtr < 0.105f);
+
+  FsmConfig cfg;
+  cfg.color_min_dtr = 0.0f;  // parâmetro configurável
+  Harness h2(cfg);
+  h2.fsm.setProfile(hueOnlyProfile());
+  toDevelopment(h2);
+  h2.in.color_valid = true;
+  h2.in.hue_deg = 10.0f;
+  h2.tick();
+  TEST_ASSERT_TRUE(h2.tick().state == State::Development);
+  o = h2.tick();
+  TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
+  TEST_ASSERT_TRUE(o.dtr < 0.01f);
 }
 
 void test_fault_from_any_state_and_reset() {
@@ -266,6 +370,8 @@ int main(int, char**) {
   RUN_TEST(test_fallback_first_crack_by_temperature);
   RUN_TEST(test_drop_by_color_and_max_temp);
   RUN_TEST(test_drop_by_l_star_with_decay);
+  RUN_TEST(test_color_requires_consecutive_samples);
+  RUN_TEST(test_color_min_dtr_lock);
   RUN_TEST(test_fault_from_any_state_and_reset);
   RUN_TEST(test_step_test_manual_and_abort);
   RUN_TEST(test_invalid_profile_does_not_start);

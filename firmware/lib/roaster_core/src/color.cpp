@@ -65,4 +65,39 @@ bool RoiAccumulator::mean(float& r, float& g, float& b) const {
   return true;
 }
 
+void ColorWindow::reset() {
+  sr_ = sg_ = sb_ = svf_ = 0.0f;
+  n_ = 0;
+  lo_ = hi_ = Frame{};
+}
+
+void ColorWindow::add(float r, float g, float b, float valid_frac) {
+  const Frame f{r, g, b, valid_frac, rgbToLab(r, g, b).l};
+  if (n_ == 0 || f.l < lo_.l) lo_ = f;
+  if (n_ == 0 || f.l >= hi_.l) hi_ = f;  // >=: com L* empatado, lo_ e hi_ são quadros distintos
+  sr_ += r;
+  sg_ += g;
+  sb_ += b;
+  svf_ += valid_frac;
+  ++n_;
+}
+
+bool ColorWindow::result(float& r, float& g, float& b, float& valid_frac) const {
+  if (!n_) return false;
+  float sr = sr_, sg = sg_, sb = sb_, svf = svf_;
+  uint32_t n = n_;
+  if (n >= kTrimMinFrames) {  // média aparada: sem o quadro mais claro e o mais escuro
+    sr -= lo_.r + hi_.r;
+    sg -= lo_.g + hi_.g;
+    sb -= lo_.b + hi_.b;
+    svf -= lo_.vf + hi_.vf;
+    n -= 2;
+  }
+  r = sr / n;
+  g = sg / n;
+  b = sb / n;
+  valid_frac = svf / n;
+  return true;
+}
+
 }  // namespace roaster

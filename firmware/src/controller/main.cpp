@@ -115,6 +115,7 @@ void controlTask(void*) {
   HeaterMode prev_mode = HeaterMode::Off;
   bool crack_armed = false;
   uint32_t fan_on_since_ms = 0;
+  uint32_t last_cam_ms = 0;  // carimbo da última linha $CAM entregue à FSM
 
   TickType_t last_wake = xTaskGetTickCount();
   for (;;) {
@@ -252,6 +253,10 @@ void controlTask(void*) {
     in.color_valid = cam_ok;
     in.hue_deg = cam.h;
     in.l_star = cam.l;  // critério principal de corte por cor (drop_l_star)
+    // Câmera e ControlTask rodam a 1 Hz em relógios independentes: uma linha $CAM
+    // repetida não pode contar como nova amostra consecutiva de cor na FSM.
+    in.color_fresh = cam.cam_ms != last_cam_ms;
+    last_cam_ms = cam.cam_ms;
 
     // 5) Segurança com os atuadores atuais, depois FSM
     SafetyInputs si;

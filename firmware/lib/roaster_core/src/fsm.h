@@ -3,8 +3,9 @@
 //  IDLE --START--> PREHEAT --CHARGE--> DRYING --BT>=dry_end--> MAILLARD
 //  MAILLARD --(armado BT>=fc_arm_temp_c [190 °C] e >=fc_min_pops [2] estalos em fc_window_s [20 s])
 //             ou BT>=fallback ou fim da curva--> DEVELOPMENT
-//  DEVELOPMENT --DTR alvo | cor alvo (L*, ou matiz se L* desativado, por drop_color_hold_s)
-//                | BT máx | DROP--> COOLING
+//  DEVELOPMENT --DTR alvo | cor alvo (L*, ou matiz se L* desativado, por drop_color_hold_s,
+//                confirmada em color_confirm_samples amostras seguidas e só com
+//                DTR >= color_min_dtr) | BT máx | DROP--> COOLING
 //  COOLING --BT<50 °C--> DONE
 //
 //  O arme do detector é TRAVADO (latch): uma vez que a BT atinge fc_arm_temp_c na
@@ -64,6 +65,9 @@ struct FsmInputs {
   float hue_deg = 0.0f;
   Fault fault = Fault::None;
   float l_star = 0.0f;        // CIE L* da câmera (só usado com color_valid)
+  // Amostra nova da câmera neste ciclo. false = mesma linha $CAM do ciclo anterior
+  // (fases de 1 Hz desalinhadas): não conta como amostra consecutiva de cor.
+  bool color_fresh = true;
 
   // Comandos (pulsos de 1 ciclo)
   bool cmd_start = false;
@@ -92,6 +96,7 @@ struct FsmOutputs {
   float dev_time_s = 0.0f;
   float dtr = 0.0f;
   float color_hold_s = 0.0f;  // tempo acumulado com a cor no alvo (com decaimento)
+  uint8_t color_hits = 0;     // amostras novas consecutivas com a cor no alvo
 };
 
 struct FsmConfig {
@@ -101,6 +106,10 @@ struct FsmConfig {
   float fc_window_s = 20.0f;
   float cool_end_c = 50.0f;
   float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
+  // Proteção contra corte precoce por cor (ensaio de 15/11/2026: sombra/reflexo de um
+  // quadro gerou DROP por COLOR 5 s após o FC, com DTR = 0,89 %):
+  uint8_t color_confirm_samples = 3;  // amostras de 1 Hz seguidas no alvo (fora zera)
+  float color_min_dtr = 0.10f;        // DTR mínimo para aceitar o corte por cor
 };
 
 class RoastFsm {
@@ -133,6 +142,7 @@ class RoastFsm {
   bool fc_armed_ = false;            // latch do arme acústico (só na MAILLARD)
   float color_hold_s_ = 0.0f;        // tempo acumulado no alvo de cor
   float color_last_t_s_ = -1.0f;     // instante da última avaliação de cor
+  uint8_t color_hits_ = 0;           // amostras consecutivas no alvo
 };
 
 }  // namespace roaster

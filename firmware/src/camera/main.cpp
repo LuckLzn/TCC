@@ -1,9 +1,13 @@
 // Firmware da placa da câmera (ESP32-S + sensor OV3660, compatível com OV2640).
 //
-// A cada 500 ms: captura um quadro QVGA em RGB565, calcula a cor média dos grãos
-// numa região de interesse (ROI) descartando reflexos e sombras, converte para
-// HSV e CIELAB e envia ao controlador pela UART0 (GPIO1 TX / GPIO3 RX):
+// Captura quadros QVGA em RGB565 continuamente e calcula a cor média dos grãos
+// numa região de interesse (ROI), descartando pixels de reflexo e sombra. As médias
+// RGB dos quadros válidos são agregadas numa janela fixa de 1000 ms (ColorWindow:
+// média aparada sem o quadro mais claro e o mais escuro quando há >= 4 quadros).
+// Ao fechar a janela, converte uma única vez para HSV e CIELAB e envia ao
+// controlador pela UART0 (GPIO1 TX / GPIO3 RX), a 1 Hz como a ControlTask:
 //   $CAM,<ms>,<H>,<S>,<V>,<L>,<a>,<b>,<frac_valida>*HH
+// Janela sem nenhum quadro válido sai com frac_valida = 0 (cam_ok = 0 no controlador).
 //
 // Todos os parâmetros do sensor ficam numa tabela (g_params): a mesma tabela
 // alimenta os comandos da UART, a interface web, a gravação na NVS e o status.
@@ -54,7 +58,10 @@ using namespace roaster;
 
 namespace {
 
-constexpr uint32_t kPeriodMs = 500;
+constexpr uint32_t kWindowMs = 1000;  // uma leitura consolidada por ciclo da ControlTask
+// Quadro só entra na janela com esta fração de pixels úteis na ROI
+// (mesmo limiar de cfg::kCamMinValidFrac no controlador).
+constexpr float kMinFrameValidFrac = 0.2f;
 constexpr uint8_t kLedChannel = 7;  // LEDC 0 é usado pelo XCLK da câmera
 
 struct Roi {
@@ -265,9 +272,13 @@ struct RoiStats {
   uint8_t r, g, b;    // cor média válida, para o quadrado de amostra
 };
 RoiStats g_stats = {};
-CamSample g_last;
+CamSample g_last;  // última leitura consolidada (a mesma enviada pela UART)
+ColorWindow g_window;
+uint32_t g_win_start_ms = 0;
 
-bool measure(CamSample& out) {
+// Mede um quadro: cor média válida da ROI (0..255) e fração de pixels úteis.
+// Devolve false se não houve quadro ou se a ROI ficou toda estourada/escura.
+bool measureFrame(float& r, float& g, float& b, float& valid_frac) {
   RoiStats st = {};
   RoiAccumulator acc;
   {
@@ -305,27 +316,39 @@ bool measure(CamSample& out) {
     }
   }
 
-  float r, g, b;
-  out = CamSample();
-  out.cam_ms = millis();
-  out.valid_frac = acc.validFraction();
-  if (acc.mean(r, g, b)) {  // se falhar (quadro todo estourado/escuro): valid_frac = 0
-    const Hsv hsv = rgbToHsv(r, g, b);
-    const Lab lab = rgbToLab(r, g, b);
-    out.h = hsv.h;
-    out.s = hsv.s;
-    out.v = hsv.v;
-    out.l = lab.l;
-    out.a = lab.a;
-    out.b = lab.b;
+  valid_frac = acc.validFraction();
+  const bool ok = acc.mean(r, g, b);  // falha se o quadro estiver todo estourado/escuro
+  if (ok) {
     // Supõe média em 0..255 (mesma escala de rgb565ToRgb888).
     st.r = static_cast<uint8_t>(constrain(r, 0.0f, 255.0f));
     st.g = static_cast<uint8_t>(constrain(g, 0.0f, 255.0f));
     st.b = static_cast<uint8_t>(constrain(b, 0.0f, 255.0f));
   }
   g_stats = st;
-  g_last = out;
-  return true;
+  return ok;
+}
+
+// Fecha a janela de 1 s: HSV/LAB calculados uma única vez a partir da média
+// (aparada) dos quadros válidos, envia a linha $CAM e zera os acumuladores.
+void publishWindow(uint32_t now) {
+  CamSample s;
+  s.cam_ms = now;
+  float r, g, b, vf;
+  if (g_window.result(r, g, b, vf)) {
+    const Hsv hsv = rgbToHsv(r, g, b);
+    const Lab lab = rgbToLab(r, g, b);
+    s.h = hsv.h;
+    s.s = hsv.s;
+    s.v = hsv.v;
+    s.l = lab.l;
+    s.a = lab.a;
+    s.b = lab.b;
+    s.valid_frac = vf;
+  }  // sem quadro válido na janela: valid_frac = 0 -> cam_ok = 0 no controlador
+  g_window.reset();
+  g_last = s;
+  char buf[160];
+  if (formatCamLine(s, buf, sizeof(buf))) Serial.print(buf);
 }
 
 // -------------------------------------------------------------------- UART
@@ -573,20 +596,20 @@ void setup() {
   startTunerServer();
 #endif
   printInfo();
+  g_window.reset();
+  g_win_start_ms = millis();
 }
 
 void loop() {
-  static uint32_t last = 0;
   pollSerial();
   const uint32_t now = millis();
-  if (now - last < kPeriodMs) {
-    delay(5);
-    return;
+  if (now - g_win_start_ms >= kWindowMs) {
+    publishWindow(now);
+    g_win_start_ms += kWindowMs;  // cadência fixa de 1 Hz, sem acumular atraso
+    // Bloqueio longo (ex.: LOCK leva 3 s): ressincroniza em vez de disparar janelas vazias.
+    if (now - g_win_start_ms >= kWindowMs) g_win_start_ms = now;
   }
-  last = now;
-  CamSample s;
-  if (measure(s)) {
-    char buf[160];
-    if (formatCamLine(s, buf, sizeof(buf))) Serial.print(buf);
-  }
+  float r, g, b, vf;
+  if (measureFrame(r, g, b, vf) && vf >= kMinFrameValidFrac) g_window.add(r, g, b, vf);
+  delay(1);  // cede a CPU (servidor web / idle task) entre quadros
 }

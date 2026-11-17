@@ -1,0 +1,285 @@
+diff --git a/docs/arquitetura.md b/docs/arquitetura.md
+index 61f3af5..035e435 100644
+--- a/docs/arquitetura.md
++++ b/docs/arquitetura.md
+@@ -133,14 +133,21 @@ Avaliados a cada segundo, nesta ordem de prioridade:
+ 
+ ### Perfis atuais (`profiles/*.json`)
+ 
+-| Perfil | Curva até o FC | Carga | RoR dev. | DTR | Corte por cor | BT máx |
+-|---|---|---|---|---|---|---|
+-| HTST | 110 → 210 °C em 420 s | 170 °C | 8 °C/min | 0,16 | — | 222 °C |
+-| MTMT | 110 → 208 °C em 600 s | 155 °C | 6 °C/min | 0,20 | L\* ≤ 52,5 por 5 s | 222 °C |
+-| LTLT | 85 → 206 °C em 900 s | 140 °C | 4 °C/min | 0,22 | — | 220 °C |
+-
+-Comuns: soprador 85 % na torra e 100 % no resfriamento, fim da secagem 160 °C, arme do FC 190 °C,
+-fallback do FC 212 °C.
++Baseados em Debona (2021): mesmo ponto final (~210 °C) com tempos totais de 6 min 30 s, 8 min e
++10 min. A curva vai até o FC esperado e segue com a mesma inclinação por 30 a 45 s de margem; o
++fim da curva é o fallback por tempo. O FC esperado sai do balanço
++`T_FC = 210 − RoR_dev · t_dev`, com `t_dev = DTR · t_total`.
++
++| Perfil | Curva (FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
++|---|---|---|---|---|---|---|---|---|
++| HTST | 120 °C → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | L\* ≤ 52,5 | 215 °C |
++| MTMT | 100 °C → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | L\* ≤ 52,5 | 218 °C |
++| LTLT | 90 °C → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | L\* ≤ 52,5 | 222 °C |
++
++Comuns: soprador 100 % no resfriamento; corte por cor com 5 s acumulados (decaimento 1). O alvo de
++L\* é o mesmo nos três perfis porque a literatura compara HTST e LTLT no mesmo grau de torra
++(Baggenstoss et al., 2008; Schenker et al., 2000); o valor absoluto da câmera ainda precisa de
++calibração em bancada. Fim da secagem: 155 / 158 / 160 °C.
+ 
+ ## Segurança (RNF-03)
+ 
+diff --git a/firmware/lib/roaster_core/src/default_profiles.h b/firmware/lib/roaster_core/src/default_profiles.h
+index a3d6245..deae5e4 100644
+--- a/firmware/lib/roaster_core/src/default_profiles.h
++++ b/firmware/lib/roaster_core/src/default_profiles.h
+@@ -13,62 +13,62 @@ inline Profile makeProfile(const char* name, const ProfilePoint* pts, size_t n)
+   return p;
+ }
+ 
+-// Alta temperatura, curto tempo. Valores iniciais: conferir com Debona (2021) e ajustar após a Fase 1.
++// Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s, fim 210 °C). FC esperado ~332 s / 199 °C; DTR 15 % com 11,5 °C/min fecha em ~210 °C aos 390 s.
+ inline Profile profile_htst() {
+-  static const ProfilePoint pts[] = {{0.000f, 110.000f}, {60.000f, 135.000f}, {180.000f, 165.000f}, {300.000f, 192.000f}, {360.000f, 202.000f}, {420.000f, 210.000f}};
++  static const ProfilePoint pts[] = {{0.000f, 120.000f}, {60.000f, 140.000f}, {150.000f, 163.000f}, {240.000f, 181.000f}, {332.000f, 199.000f}, {362.000f, 205.000f}};
+   Profile p = makeProfile("HTST", pts, 6);
+-  p.charge_temp_c = 170.000f;
+-  p.fan_roast_pct = 85.000f;
++  p.charge_temp_c = 180.000f;
++  p.fan_roast_pct = 90.000f;
+   p.fan_cool_pct = 100.000f;
+-  p.dry_end_temp_c = 160.000f;
+-  p.fc_arm_temp_c = 190.000f;
+-  p.fc_fallback_temp_c = 212.000f;
+-  p.dev_ror_c_per_min = 8.000f;
+-  p.dtr_target = 0.160f;
+-  p.drop_l_star = 0.000f;
++  p.dry_end_temp_c = 155.000f;
++  p.fc_arm_temp_c = 188.000f;
++  p.fc_fallback_temp_c = 202.000f;
++  p.dev_ror_c_per_min = 11.500f;
++  p.dtr_target = 0.150f;
++  p.drop_l_star = 52.500f;
+   p.drop_hue_deg = 0.000f;
+   p.drop_color_hold_s = 5.000f;
+-  p.drop_max_bt_c = 222.000f;
++  p.drop_max_bt_c = 215.000f;
+   p.drop_color_decay = 1.000f;
+   return p;
+ }
+ 
+-// Média temperatura, médio tempo (perfil de equilíbrio para cafés especiais). Valores iniciais: conferir com Debona (2021).
++// Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min, fim 210 °C). FC esperado ~394 s / 197 °C; DTR 18 % com 9,2 °C/min fecha em ~210 °C aos 480 s.
+ inline Profile profile_mtmt() {
+-  static const ProfilePoint pts[] = {{0.000f, 110.000f}, {120.000f, 135.000f}, {300.000f, 162.000f}, {480.000f, 192.000f}, {540.000f, 201.000f}, {600.000f, 208.000f}};
++  static const ProfilePoint pts[] = {{0.000f, 100.000f}, {120.000f, 140.000f}, {240.000f, 170.000f}, {330.000f, 186.000f}, {394.000f, 197.000f}, {424.000f, 202.000f}};
+   Profile p = makeProfile("MTMT", pts, 6);
+   p.charge_temp_c = 155.000f;
+   p.fan_roast_pct = 85.000f;
+   p.fan_cool_pct = 100.000f;
+-  p.dry_end_temp_c = 160.000f;
++  p.dry_end_temp_c = 158.000f;
+   p.fc_arm_temp_c = 190.000f;
+-  p.fc_fallback_temp_c = 212.000f;
+-  p.dev_ror_c_per_min = 6.000f;
+-  p.dtr_target = 0.200f;
++  p.fc_fallback_temp_c = 203.000f;
++  p.dev_ror_c_per_min = 9.200f;
++  p.dtr_target = 0.180f;
+   p.drop_l_star = 52.500f;
+   p.drop_hue_deg = 0.000f;
+   p.drop_color_hold_s = 5.000f;
+-  p.drop_max_bt_c = 222.000f;
++  p.drop_max_bt_c = 218.000f;
+   p.drop_color_decay = 1.000f;
+   return p;
+ }
+ 
+-// Baixa temperatura, longo tempo. Valores iniciais: conferir com Debona (2021).
++// Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min, fim 210 °C). FC esperado ~468 s / 196 °C; DTR 22 % com 6,2 °C/min fecha em ~210 °C aos 600 s.
+ inline Profile profile_ltlt() {
+-  static const ProfilePoint pts[] = {{0.000f, 85.000f}, {180.000f, 125.000f}, {420.000f, 155.000f}, {660.000f, 182.000f}, {780.000f, 196.000f}, {840.000f, 202.000f}, {900.000f, 206.000f}};
+-  Profile p = makeProfile("LTLT", pts, 7);
++  static const ProfilePoint pts[] = {{0.000f, 90.000f}, {120.000f, 126.000f}, {240.000f, 156.000f}, {360.000f, 180.000f}, {468.000f, 196.000f}, {513.000f, 202.000f}};
++  Profile p = makeProfile("LTLT", pts, 6);
+   p.charge_temp_c = 140.000f;
+-  p.fan_roast_pct = 85.000f;
++  p.fan_roast_pct = 80.000f;
+   p.fan_cool_pct = 100.000f;
+   p.dry_end_temp_c = 160.000f;
+   p.fc_arm_temp_c = 190.000f;
+-  p.fc_fallback_temp_c = 212.000f;
+-  p.dev_ror_c_per_min = 4.000f;
++  p.fc_fallback_temp_c = 205.000f;
++  p.dev_ror_c_per_min = 6.200f;
+   p.dtr_target = 0.220f;
+-  p.drop_l_star = 0.000f;
++  p.drop_l_star = 52.500f;
+   p.drop_hue_deg = 0.000f;
+   p.drop_color_hold_s = 5.000f;
+-  p.drop_max_bt_c = 220.000f;
++  p.drop_max_bt_c = 222.000f;
+   p.drop_color_decay = 1.000f;
+   return p;
+ }
+diff --git a/firmware/test/test_fsm/test_main.cpp b/firmware/test/test_fsm/test_main.cpp
+index 1a11ebd..1858c4a 100644
+--- a/firmware/test/test_fsm/test_main.cpp
++++ b/firmware/test/test_fsm/test_main.cpp
+@@ -66,8 +66,9 @@ void test_full_roast_with_acoustic_first_crack() {
+   TEST_ASSERT_TRUE(o.state == State::Maillard);
+   TEST_ASSERT_FALSE(o.crack_armed);
+ 
+-  // Avança até t_roast = 480 s e sobe a BT acima de fc_arm_temp_c (190 °C): FC homologado.
+-  while (h.t - t_charge < 480.0f) {
++  // Avança até t_roast = 380 s (antes do fim da curva) e sobe a BT acima de
++  // fc_arm_temp_c (190 °C): FC homologado.
++  while (h.t - t_charge < 380.0f) {
+     h.in.pops_in_window = 0;
+     h.tick();
+   }
+@@ -81,30 +82,31 @@ void test_full_roast_with_acoustic_first_crack() {
+   TEST_ASSERT_TRUE(o.event == RoastEvent::FirstCrack);
+   TEST_ASSERT_TRUE(o.state == State::Development);
+   const float fc = o.fc_time_s;
+-  TEST_ASSERT_FLOAT_WITHIN(1.0f, 482.0f, fc);
++  TEST_ASSERT_FLOAT_WITHIN(1.0f, 382.0f, fc);
+   TEST_ASSERT_EQUAL_FLOAT(196.0f, o.sp_c);  // SP re-ancorado na BT do FC
+ 
+-  // Após 60 s o SP subiu dev_ror (6 °C/min).
++  // Após 60 s o SP subiu dev_ror (°C/min do perfil).
++  const Profile mt = profile_mtmt();
+   h.in.pops_in_window = 0;
+   for (int i = 0; i < 59; ++i) h.tick();
+   o = h.tick();
+-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 202.0f, o.sp_c);
++  TEST_ASSERT_FLOAT_WITHIN(0.01f, 196.0f + mt.dev_ror_c_per_min, o.sp_c);
+ 
+-  // Corte pelo DTR: t_dev = 0,2 * fc / 0,8
+-  const float t_dev = 0.2f * fc / 0.8f;
++  // Corte pelo DTR: t_dev = DTR * fc / (1 - DTR)
++  const float t_dev = mt.dtr_target * fc / (1.0f - mt.dtr_target);
+   while (h.fsm.state() == State::Development) o = h.tick();
+   TEST_ASSERT_TRUE(o.event == RoastEvent::Drop);
+   TEST_ASSERT_TRUE(o.drop_reason == DropReason::Dtr);
+   TEST_ASSERT_TRUE(o.heater == HeaterMode::Off);
+   TEST_ASSERT_EQUAL_FLOAT(100.0f, o.fan_pct);
+   TEST_ASSERT_FLOAT_WITHIN(1.01f, t_dev, o.dev_time_s);
+-  TEST_ASSERT_FLOAT_WITHIN(0.005f, 0.20f, o.dtr);
++  TEST_ASSERT_FLOAT_WITHIN(0.005f, mt.dtr_target, o.dtr);
+ 
+   h.in.bt_c = 49.0f;
+   o = h.tick();
+   TEST_ASSERT_TRUE(o.state == State::Done);
+   TEST_ASSERT_TRUE(o.event == RoastEvent::CoolEnd);
+-  TEST_ASSERT_FLOAT_WITHIN(0.005f, 0.20f, o.dtr);  // tempos do lote ficam congelados
++  TEST_ASSERT_FLOAT_WITHIN(0.005f, mt.dtr_target, o.dtr);  // tempos do lote ficam congelados
+ }
+ 
+ void test_fallback_first_crack_by_temperature() {
+@@ -127,7 +129,7 @@ void test_fallback_first_crack_by_temperature() {
+   h2.tick();
+   h2.in.cmd_charge = true;
+   h2.tick();
+-  h2.in.bt_c = 205.0f;
++  h2.in.bt_c = profile_mtmt().fc_fallback_temp_c - 3.0f;
+   while (h2.fsm.state() != State::Development && h2.t < 1000.0f) o = h2.tick();
+   TEST_ASSERT_TRUE(o.event == RoastEvent::FirstCrackFallback);
+   TEST_ASSERT_FLOAT_WITHIN(1.0f, profile_mtmt().endTime(), o.fc_time_s);
+diff --git a/profiles/htst.json b/profiles/htst.json
+index c17fb11..0d01224 100644
+--- a/profiles/htst.json
++++ b/profiles/htst.json
+@@ -1,18 +1,18 @@
+ {
+   "name": "HTST",
+-  "description": "Alta temperatura, curto tempo. Valores iniciais: conferir com Debona (2021) e ajustar após a Fase 1.",
+-  "charge_temp_c": 170,
+-  "fan_roast_pct": 85,
++  "description": "Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s, fim 210 °C). FC esperado ~332 s / 199 °C; DTR 15 % com 11,5 °C/min fecha em ~210 °C aos 390 s.",
++  "charge_temp_c": 180,
++  "fan_roast_pct": 90,
+   "fan_cool_pct": 100,
+-  "dry_end_temp_c": 160,
+-  "fc_arm_temp_c": 190,
+-  "fc_fallback_temp_c": 212,
+-  "dev_ror_c_per_min": 8,
+-  "dtr_target": 0.16,
+-  "drop_l_star": 0,
++  "dry_end_temp_c": 155,
++  "fc_arm_temp_c": 188,
++  "fc_fallback_temp_c": 202,
++  "dev_ror_c_per_min": 11.5,
++  "dtr_target": 0.15,
++  "drop_l_star": 52.5,
+   "drop_hue_deg": 0,
+   "drop_color_hold_s": 5,
+   "drop_color_decay": 1,
+-  "drop_max_bt_c": 222,
+-  "points": [[0, 110], [60, 135], [180, 165], [300, 192], [360, 202], [420, 210]]
++  "drop_max_bt_c": 215,
++  "points": [[0, 120], [60, 140], [150, 163], [240, 181], [332, 199], [362, 205]]
+ }
+diff --git a/profiles/ltlt.json b/profiles/ltlt.json
+index 208f3b7..cfc1f47 100644
+--- a/profiles/ltlt.json
++++ b/profiles/ltlt.json
+@@ -1,18 +1,18 @@
+ {
+   "name": "LTLT",
+-  "description": "Baixa temperatura, longo tempo. Valores iniciais: conferir com Debona (2021).",
++  "description": "Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min, fim 210 °C). FC esperado ~468 s / 196 °C; DTR 22 % com 6,2 °C/min fecha em ~210 °C aos 600 s.",
+   "charge_temp_c": 140,
+-  "fan_roast_pct": 85,
++  "fan_roast_pct": 80,
+   "fan_cool_pct": 100,
+   "dry_end_temp_c": 160,
+   "fc_arm_temp_c": 190,
+-  "fc_fallback_temp_c": 212,
+-  "dev_ror_c_per_min": 4,
++  "fc_fallback_temp_c": 205,
++  "dev_ror_c_per_min": 6.2,
+   "dtr_target": 0.22,
+-  "drop_l_star": 0,
++  "drop_l_star": 52.5,
+   "drop_hue_deg": 0,
+   "drop_color_hold_s": 5,
+   "drop_color_decay": 1,
+-  "drop_max_bt_c": 220,
+-  "points": [[0, 85], [180, 125], [420, 155], [660, 182], [780, 196], [840, 202], [900, 206]]
++  "drop_max_bt_c": 222,
++  "points": [[0, 90], [120, 126], [240, 156], [360, 180], [468, 196], [513, 202]]
+ }
+diff --git a/profiles/mtmt.json b/profiles/mtmt.json
+index e23ecab..ab00e84 100644
+--- a/profiles/mtmt.json
++++ b/profiles/mtmt.json
+@@ -1,18 +1,18 @@
+ {
+   "name": "MTMT",
+-  "description": "Média temperatura, médio tempo (perfil de equilíbrio para cafés especiais). Valores iniciais: conferir com Debona (2021).",
++  "description": "Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min, fim 210 °C). FC esperado ~394 s / 197 °C; DTR 18 % com 9,2 °C/min fecha em ~210 °C aos 480 s.",
+   "charge_temp_c": 155,
+   "fan_roast_pct": 85,
+   "fan_cool_pct": 100,
+-  "dry_end_temp_c": 160,
++  "dry_end_temp_c": 158,
+   "fc_arm_temp_c": 190,
+-  "fc_fallback_temp_c": 212,
+-  "dev_ror_c_per_min": 6,
+-  "dtr_target": 0.2,
++  "fc_fallback_temp_c": 203,
++  "dev_ror_c_per_min": 9.2,
++  "dtr_target": 0.18,
+   "drop_l_star": 52.5,
+   "drop_hue_deg": 0,
+   "drop_color_hold_s": 5,
+   "drop_color_decay": 1,
+-  "drop_max_bt_c": 222,
+-  "points": [[0, 110], [120, 135], [300, 162], [480, 192], [540, 201], [600, 208]]
++  "drop_max_bt_c": 218,
++  "points": [[0, 100], [120, 140], [240, 170], [330, 186], [394, 197], [424, 202]]
+ }

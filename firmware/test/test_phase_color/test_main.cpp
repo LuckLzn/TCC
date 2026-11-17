@@ -97,6 +97,51 @@ void test_roi_accumulator_rejects_glare_and_shadow() {
   TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.5f, acc.validFraction());
 }
 
+// Janela de 1 s: com >= 4 quadros, o mais claro (reflexo no vidro) e o mais escuro
+// (sombra de um grão) saem da média.
+void test_color_window_trimmed_mean() {
+  ColorWindow w;
+  float r, g, b, vf;
+  TEST_ASSERT_FALSE(w.result(r, g, b, vf));  // janela vazia: cam_ok = 0
+  w.add(100, 80, 60, 0.9f);
+  w.add(240, 235, 230, 0.4f);  // reflexo especular
+  w.add(110, 90, 70, 0.9f);
+  w.add(20, 15, 10, 0.5f);     // sombra transitória
+  w.add(120, 100, 80, 0.9f);
+  TEST_ASSERT_EQUAL_UINT32(5, w.frames());
+  TEST_ASSERT_TRUE(w.result(r, g, b, vf));
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 110.0f, r);
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 90.0f, g);
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 70.0f, b);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.9f, vf);
+
+  // Menos de 4 quadros: média simples, sem aparar.
+  w.reset();
+  w.add(100, 80, 60, 1.0f);
+  w.add(130, 110, 90, 0.5f);
+  w.add(160, 140, 120, 0.6f);
+  TEST_ASSERT_TRUE(w.result(r, g, b, vf));
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 130.0f, r);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.7f, vf);
+
+  // L* empatado: os quadros descartados são distintos e a média continua correta.
+  w.reset();
+  for (int i = 0; i < 4; ++i) w.add(90, 70, 50, 1.0f);
+  TEST_ASSERT_TRUE(w.result(r, g, b, vf));
+  TEST_ASSERT_FLOAT_WITHIN(1e-3f, 90.0f, r);
+}
+
+// A média é feita em RGB: matizes 356° e 4° resultam em ~0°, não em 180°.
+void test_color_window_hue_wraparound() {
+  ColorWindow w;
+  w.add(200, 50, 60, 1.0f);
+  w.add(200, 60, 50, 1.0f);
+  float r, g, b, vf;
+  TEST_ASSERT_TRUE(w.result(r, g, b, vf));
+  const float h = rgbToHsv(r, g, b).h;
+  TEST_ASSERT_TRUE(h < 1.0f || h > 359.0f);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_power_fraction_endpoints);
@@ -107,5 +152,7 @@ int main(int, char**) {
   RUN_TEST(test_lab_reference_points);
   RUN_TEST(test_rgb565_decode);
   RUN_TEST(test_roi_accumulator_rejects_glare_and_shadow);
+  RUN_TEST(test_color_window_trimmed_mean);
+  RUN_TEST(test_color_window_hue_wraparound);
   return UNITY_END();
 }

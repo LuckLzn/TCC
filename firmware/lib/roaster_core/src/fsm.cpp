@@ -64,13 +64,16 @@ void RoastFsm::dropTo(FsmOutputs& out, DropReason r) {
 void RoastFsm::resetColorHold() {
   color_hold_s_ = 0.0f;
   color_last_t_s_ = -1.0f;
+  color_hits_ = 0;
 }
 
 // Critério de cor da DEVELOPMENT. Prioridade exclusiva: L* quando configurado,
 // matiz só como fallback. Cada amostra no alvo soma o intervalo desde a anterior
 // (a 1 Hz, N quadros no alvo = N s, como contado no log). Fora do alvo o tempo
 // zera (drop_color_decay = 0) ou decai drop_color_decay s por segundo. Câmera
-// inválida sempre zera. Corta quando o acumulado atinge drop_color_hold_s.
+// inválida sempre zera. Corta quando o acumulado atinge drop_color_hold_s E as
+// últimas color_confirm_samples amostras novas estão todas no alvo (uma amostra
+// fora ou câmera inválida zera essa contagem, mesmo com decaimento ativo).
 bool RoastFsm::updateColorHold(const FsmInputs& in) {
   float dt = color_last_t_s_ < 0.0f ? 1.0f : in.t_s - color_last_t_s_;
   if (dt < 0.0f) dt = 0.0f;
@@ -88,17 +91,21 @@ bool RoastFsm::updateColorHold(const FsmInputs& in) {
 
   if (!enabled || !in.color_valid) {
     color_hold_s_ = 0.0f;
+    color_hits_ = 0;
     return false;
   }
   if (hit) {
     color_hold_s_ += dt;
+    if (in.color_fresh && color_hits_ < 255) ++color_hits_;
   } else {
     color_hold_s_ = profile_.drop_color_decay > 0.0f
                         ? color_hold_s_ - profile_.drop_color_decay * dt
                         : 0.0f;
     if (color_hold_s_ < 0.0f) color_hold_s_ = 0.0f;
+    color_hits_ = 0;
   }
-  return hit && color_hold_s_ >= profile_.drop_color_hold_s;
+  return hit && color_hold_s_ >= profile_.drop_color_hold_s &&
+         color_hits_ >= cfg_.color_confirm_samples;
 }
 
 FsmOutputs RoastFsm::step(const FsmInputs& in) {
@@ -175,8 +182,13 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
         const float t_fc_roast = t_fc_ - t_charge_;
         const float dev = in.t_s - t_fc_;
 
-        const bool color_drop = updateColorHold(in);
+        // Trava de desenvolvimento mínimo: a cor continua sendo acompanhada, mas só
+        // pode encerrar a torra depois de DTR >= color_min_dtr.
+        const float roast_t = in.t_s - t_charge_;
+        const float dtr_now = roast_t > 0.0f ? dev / roast_t : 0.0f;
+        const bool color_drop = updateColorHold(in) && dtr_now >= cfg_.color_min_dtr;
         out.color_hold_s = color_hold_s_;
+        out.color_hits = color_hits_;
 
         if (in.cmd_drop) {
           dropTo(out, DropReason::Manual);

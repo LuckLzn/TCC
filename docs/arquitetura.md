@@ -133,14 +133,21 @@ Avaliados a cada segundo, nesta ordem de prioridade:
 
 ### Perfis atuais (`profiles/*.json`)
 
-| Perfil | Curva até o FC | Carga | RoR dev. | DTR | Corte por cor | BT máx |
-|---|---|---|---|---|---|---|
-| HTST | 110 → 210 °C em 420 s | 170 °C | 8 °C/min | 0,16 | — | 222 °C |
-| MTMT | 110 → 208 °C em 600 s | 155 °C | 6 °C/min | 0,20 | L\* ≤ 52,5 por 5 s | 222 °C |
-| LTLT | 85 → 206 °C em 900 s | 140 °C | 4 °C/min | 0,22 | — | 220 °C |
+Baseados em Debona (2021): mesmo ponto final (~210 °C) com tempos totais de 6 min 30 s, 8 min e
+10 min. A curva vai até o FC esperado e segue com a mesma inclinação por 30 a 45 s de margem; o
+fim da curva é o fallback por tempo. O FC esperado sai do balanço
+`T_FC = 210 − RoR_dev · t_dev`, com `t_dev = DTR · t_total`.
 
-Comuns: soprador 85 % na torra e 100 % no resfriamento, fim da secagem 160 °C, arme do FC 190 °C,
-fallback do FC 212 °C.
+| Perfil | Curva (FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
+|---|---|---|---|---|---|---|---|---|
+| HTST | 120 °C → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | L\* ≤ 52,5 | 215 °C |
+| MTMT | 100 °C → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | L\* ≤ 52,5 | 218 °C |
+| LTLT | 90 °C → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | L\* ≤ 52,5 | 222 °C |
+
+Comuns: soprador 100 % no resfriamento; corte por cor com 5 s acumulados (decaimento 1). O alvo de
+L\* é o mesmo nos três perfis porque a literatura compara HTST e LTLT no mesmo grau de torra
+(Baggenstoss et al., 2008; Schenker et al., 2000); o valor absoluto da câmera ainda precisa de
+calibração em bancada. Fim da secagem: 155 / 158 / 160 °C.
 
 ## Segurança (RNF-03)
 

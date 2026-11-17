@@ -1,18 +1,18 @@
 {
   "name": "LTLT",
-  "description": "Baixa temperatura, longo tempo. Valores iniciais: conferir com Debona (2021).",
+  "description": "Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min, fim 210 °C). FC esperado ~468 s / 196 °C; DTR 22 % com 6,2 °C/min fecha em ~210 °C aos 600 s.",
   "charge_temp_c": 140,
-  "fan_roast_pct": 85,
+  "fan_roast_pct": 80,
   "fan_cool_pct": 100,
   "dry_end_temp_c": 160,
   "fc_arm_temp_c": 190,
-  "fc_fallback_temp_c": 212,
-  "dev_ror_c_per_min": 4,
+  "fc_fallback_temp_c": 205,
+  "dev_ror_c_per_min": 6.2,
   "dtr_target": 0.22,
-  "drop_l_star": 0,
+  "drop_l_star": 52.5,
   "drop_hue_deg": 0,
   "drop_color_hold_s": 5,
   "drop_color_decay": 1,
-  "drop_max_bt_c": 220,
-  "points": [[0, 85], [180, 125], [420, 155], [660, 182], [780, 196], [840, 202], [900, 206]]
+  "drop_max_bt_c": 222,
+  "points": [[0, 90], [120, 126], [240, 156], [360, 180], [468, 196], [513, 202]]
 }
