@@ -30,11 +30,21 @@ METRICS = [
     ("mass_loss_pct", "Perda de massa [%]"),
     ("final_hue", "Matiz final H [°]"),
     ("final_L", "L* final"),
+    ("l_verde", "L* do grão verde (referência da câmera)"),
     ("fc_time_s", "Tempo até o FC [s]"),
     ("drop_time_s", "Tempo total [s]"),
     ("dtr", "DTR"),
-    ("iae_c_s", "IAE [°C·s]"),
-    ("mean_abs_err_c", "Erro absoluto médio [°C]"),
+    ("tp_time_s", "Turning point [s]"),
+    ("tp_bt_c", "BT no turning point [°C]"),
+    ("fc_bt_c", "BT no FC [°C]"),
+    ("drop_bt_c", "BT no DROP [°C]"),
+    # IAE como em Fenz (2024): por fase e da torra inteira, e normalizado pela duração.
+    ("iae_seca_c_s", "IAE secagem [°C·s]"),
+    ("iae_piro_c_s", "IAE pirólise [°C·s]"),
+    ("iae_torra_c_s", "IAE torra [°C·s]"),
+    ("miae_c", "MIAE (IAE/tempo) [°C]"),
+    ("iae_c_s", "IAE após 60 s [°C·s]"),
+    ("mean_abs_err_c", "Erro absoluto médio após 60 s [°C]"),
 ]
 
 
@@ -72,6 +82,9 @@ def summarize(ann: pd.DataFrame, base: Path, tol_s: float) -> tuple[pd.DataFrame
             stats.append({"perfil": prof, "metrica": label, **d})
         stats.append({"perfil": prof, "metrica": "Acerto na detecção do FC [%]",
                       "n": int(len(grp)), "mean": 100.0 * grp["fc_detect_ok"].mean(),
+                      "std": math.nan, "cv_pct": math.nan})
+        stats.append({"perfil": prof, "metrica": "Corte por cor [%]",
+                      "n": int(len(grp)), "mean": 100.0 * (grp["drop_reason"] == "COLOR").mean(),
                       "std": math.nan, "cv_pct": math.nan})
     return roasts, pd.DataFrame(stats)
 

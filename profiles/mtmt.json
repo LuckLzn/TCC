@@ -9,7 +9,7 @@
   "fc_fallback_temp_c": 203,
   "dev_ror_c_per_min": 9.2,
   "dtr_target": 0.18,
-  "drop_l_star": 0,
+  "drop_l_star": 25,
   "drop_hue_deg": 0,
   "drop_color_hold_s": 5,
   "drop_color_decay": 1,

@@ -165,9 +165,9 @@ fim da curva é o fallback por tempo. O FC esperado sai do balanço
 
 | Perfil | Curva (carga → vale → FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
 |---|---|---|---|---|---|---|---|---|
-| HTST | 180 → 127 °C @ 60 s → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | desligado | 215 °C |
-| MTMT | 155 → 110 °C @ 75 s → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | desligado | 218 °C |
-| LTLT | 140 → 105 °C @ 85 s → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | desligado | 222 °C |
+| HTST | 180 → 127 °C @ 60 s → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | L\* ≤ 25 | 215 °C |
+| MTMT | 155 → 110 °C @ 75 s → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | L\* ≤ 25 | 218 °C |
+| LTLT | 140 → 105 °C @ 85 s → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | L\* ≤ 25 | 222 °C |
 
 RoR da curva após o vale (°C/min): HTST 19 → 23 → 16 → 13 → 11,5; MTMT 16 → 21 → 19 → 15 → 12;
 LTLT 14 → 19 → 17 → 14 → 10. A profundidade do vale escala com (carga − ambiente): ~29 % da
@@ -176,13 +176,14 @@ bancada com `tp_time_s`.
 
 Comuns: soprador 100 % no resfriamento. Fim da secagem: 155 / 158 / 160 °C.
 
-**Corte por cor desligado até calibrar.** Na torra de 16/11/2026 a câmera mediu L\* ≈ 50-60 na
-secagem, ≈ 34 no FC e ≈ 28 aos 43 s de desenvolvimento: o alvo de 52,5 já estava atingido na
-DEVELOPMENT e o corte saiu no primeiro instante permitido (DTR = 10 %), em vez dos 18 % do MTMT.
-Para calibrar: torrar com o corte só pelo DTR, ler no log o L\* médio dos últimos 10 s antes do
-DROP (`analyze_roast.py`, `final_L`) e usar esse valor como `drop_l_star`, igual nos três perfis
-(a literatura compara HTST e LTLT no mesmo grau de torra: Baggenstoss et al., 2008; Schenker et
-al., 2000).
+**Corte por cor calibrado em L\* = 25.** Na torra de 16/11/2026 o alvo provisório de 52,5 já
+estava atingido na DEVELOPMENT e o corte saiu no primeiro instante permitido (DTR = 10 %). Por
+isso o corte por cor ficou desligado até a calibração: na torra MTMT de 17/11/2026 (19:16),
+cortada por DTR 18 %, o L\* médio dos últimos segundos antes do DROP foi 25,0 (`final_L`). O
+mesmo alvo vale para os três perfis (a literatura compara HTST e LTLT no mesmo grau de torra:
+Baggenstoss et al., 2008; Schenker et al., 2000), e a torra termina no que vier primeiro entre o
+DTR alvo e a cor. O valor só vale com a exposição, o ganho, o LED e a ROI da câmera fixos; se
+mudarem, recalibre (procedimentos, Fase 4).
 
 ## Segurança (RNF-03)
 

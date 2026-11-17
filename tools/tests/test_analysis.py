@@ -13,7 +13,7 @@ from roast_common import LOG_COLUMNS, describe, iae, load_log, parse_log_line
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def make_log(path: Path, fc_event="FC", offset=2.0, hue_end=25.0):
+def make_log(path: Path, fc_event="FC", offset=2.0, hue_end=25.0, drop="DTR"):
     """Log sintético: carga em t=10 s, FC em t=410 s, DROP em t=510 s, erro constante `offset`."""
     rows = []
     for i in range(600):
@@ -32,9 +32,9 @@ def make_log(path: Path, fc_event="FC", offset=2.0, hue_end=25.0):
         sp = 100.0 + 0.2 * i
         row = {c: 0 for c in LOG_COLUMNS}
         row.update(t_ms=1000 * i + 5000, state=state, bt=sp - offset, sp=sp, event=event,
-                   drop="DTR" if event == "DROP" else "", fault="NONE", cam_ok=1,
+                   drop=drop if event == "DROP" else "", fault="NONE", cam_ok=1,
                    cam_n=4, cam_ntot=5, cam_vf=0.8, cam_link_ms=200,
-                   hue=hue_end if i > 400 else 60.0, L=30.0)
+                   hue=hue_end if i > 400 else 60.0, L=50.0 if i < 100 else 30.0)
         if i in (300, 301, 450):  # janelas sem quadro válido: cor repetida, sem cam_nok
             row.update(cam_n=0, cam_vf=0.0, hue=99.0)
         row.update(cam_rst=1 if i >= 420 else 0, cam_bad=3 if i >= 300 else 1)
@@ -72,6 +72,7 @@ def test_analyze_metrics(tmp_path):
     assert r["mass_loss_pct"] == pytest.approx(15.0)
     assert r["fc_error_s"] == 5
     assert r["final_hue"] == pytest.approx(25.0)
+    assert r["l_verde"] == pytest.approx(50.0)  # grão verde: 15 a 45 s após a carga
 
 
 def test_analyze_camera_diagnostics(tmp_path):
@@ -88,7 +89,7 @@ def test_analyze_camera_diagnostics(tmp_path):
 def test_batch_stats_and_detection_rate(tmp_path):
     make_log(tmp_path / "l1.csv", hue_end=25.0)
     make_log(tmp_path / "l2.csv", hue_end=27.0)
-    make_log(tmp_path / "l3.csv", fc_event="FC_FALLBACK", hue_end=26.0)
+    make_log(tmp_path / "l3.csv", fc_event="FC_FALLBACK", hue_end=26.0, drop="COLOR")
     ann = pd.DataFrame({
         "arquivo": ["l1.csv", "l2.csv", "l3.csv"], "perfil": ["MTMT"] * 3,
         "massa_verde_g": [50, 50, 50], "massa_torrada_g": [42.5, 42.0, float("nan")],
@@ -102,6 +103,8 @@ def test_batch_stats_and_detection_rate(tmp_path):
     assert loss["n"] == 2  # massa ausente não entra na estatística
     rate = stats[stats["metrica"].str.startswith("Acerto")].iloc[0]
     assert rate["mean"] == pytest.approx(100 / 3)
+    color = stats[stats["metrica"].str.startswith("Corte por cor")].iloc[0]
+    assert color["mean"] == pytest.approx(100 / 3)
     assert "| MTMT |" in to_markdown(stats)
 
 

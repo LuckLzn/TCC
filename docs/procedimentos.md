@@ -122,8 +122,46 @@ se houver oscilação (reduzir Kp) ou atraso persistente (aumentar Ki, conferir 
 
 ## 4. Validação experimental (Fase 4)
 
-Protocolo (seção 3.5.4): café arábica peneira 16+, **50 g pesados em balança de 0,1 g**, 5 lotes
-por perfil (HTST, MTMT, LTLT), câmara resfriada até a mesma temperatura inicial entre os lotes.
+Protocolo (seção 3.5.4): café arábica peneira 16+, **30 g pesados em balança de 0,1 g** (50 g não
+fluidiza bem na câmara; ajustar o RF-01 no texto), 5 lotes por perfil (HTST, MTMT, LTLT), câmara
+resfriada até a mesma temperatura inicial entre os lotes.
+
+Antes da bateria oficial:
+
+1. **Uma torra de ensaio por perfil** com a massa oficial e o firmware que será usado. Conferir no
+   `analyze_roast.py`: turning point perto do previsto (HTST 127 °C/60 s, MTMT 110 °C/75 s,
+   LTLT 105 °C/85 s), FC acústico, corte por `DTR` ou `COLOR` e erro médio ≤ 1,5 °C (RNF-01).
+2. **Congelar a configuração**: depois dos ensaios, `SAVE` (grava o `K pre-aquec.` aprendido) e
+   anotar o commit do firmware e dos perfis (`git rev-parse --short HEAD`). Nada de ajustar
+   ganhos, perfis ou câmera no meio da bateria.
+3. **Condições iguais em todo lote**: iniciar o `START` com a câmara abaixo de 40 °C; dar o
+   `CHARGE` com a BT estável a ±1 °C da temperatura de carga por ~30 s (o pré-aquecimento pode
+   passar 2–3 °C do alvo antes de assentar); mesmo café e mesma pesagem.
+4. **Câmera com exposição fixa**: `CAM:INFO` deve mostrar `aec=0`, `agc=0` e `awb=0` com valores
+   salvos (`CAM:EXP;<aec>;<agc>` e `CAM:SAVE`), além de LED e ROI definitivos. Com o `LOCK`
+   automático a exposição depende do que a câmera vê no boot e o L\* absoluto muda de lote a lote
+   (L\* do grão verde de 47,4 a 55,7 entre as torras de 16 e 17/11), o que invalida o alvo de cor.
+   Se a exposição mudar, recalibre: uma torra MTMT cortada por DTR e `drop_l_star` = `final_L`.
+5. Opcional, recomendado: cabo da UART da câmera curto e trançado com GND (as linhas
+   corrompidas com o soprador ligado tiram leituras de cor; `cam_bad` no log).
+
+Métricas de rastreamento (Fenz, 2024): `IAE secagem` (CHARGE → DRY_END, inclui o transitório da
+carga), `IAE pirólise` (DRY_END → DROP), `IAE torra` e `MIAE` = IAE torra / tempo de torra. O
+`IAE após 60 s` e o erro médio após 60 s descontam a carga e servem para o RNF-01. Referência de
+bancada (MTMT, 17/11/2026): IAE secagem 528, pirólise 90, torra 618 °C·s, MIAE 1,27 °C, erro
+médio após 60 s 0,90 °C; quase todo o IAE da secagem vem da descida da carga, limitada pela
+câmara (≈ 0,9 °C/s com a resistência a 7–10 %).
+
+Corte por cor: os três perfis cortam ao atingir **L\* ≤ 25** (o L\* do MTMT no corte por DTR 18 %
+em 17/11/2026), o que vier primeiro entre o DTR alvo e a cor. A cor só é aceita na DEVELOPMENT,
+com DTR ≥ 10 %, 5 s acumulados no alvo e 3 leituras novas seguidas. Reaplicando essa lógica ao
+log de 17/11, o corte sai ~8–12 s depois de a tendência do L\* cruzar o alvo (≈ 0,6–0,9 L\*; o
+L\* cai 0,074/s no desenvolvimento, ruído σ = 0,4). No MTMT o DTR e a cor coincidem, então o
+motivo do corte pode alternar entre `DTR` e `COLOR`; no HTST (DTR 15 %) espera-se `DTR` com cor
+mais clara e no LTLT (DTR 22 %) `COLOR`. A coluna `drop` e o `Corte por cor [%]` do
+`batch_stats.py` registram isso. O `L* do grão verde` (mediana de 15 a 45 s após a carga) é o
+controle da câmera: deve variar pouco entre os lotes (σ ≲ 1); se não variar pouco, o L\* absoluto
+não é comparável.
 
 Para cada lote:
 
@@ -138,19 +176,20 @@ Monte `data/anotacoes.csv`:
 
 ```
 arquivo,perfil,massa_verde_g,massa_torrada_g,fc_manual_s
-mtmt_l1_20261110_093000.csv,MTMT,50.0,42.7,515
+mtmt_l1_20261110_093000.csv,MTMT,30.0,25.6,515
 ...
 ```
 
 E gere as métricas:
 
 ```bash
-python tools/analyze_roast.py data/mtmt_l1_<data>.csv --mass-in 50 --mass-out 42.7 --fc-manual 515 --plot
+python tools/analyze_roast.py data/mtmt_l1_<data>.csv --mass-in 30 --mass-out 25.6 --fc-manual 515 --plot
 python tools/batch_stats.py data/anotacoes.csv --tol 15
 ```
 
 `batch_stats.py` produz a tabela em Markdown (μ, σ e CV de perda de massa, cor final H e L*,
-tempo até o FC, tempo total, DTR e IAE) e a taxa de acerto da detecção do FC, pronta para o TCC 2.
+L\* do grão verde, tempo até o FC, tempo total, DTR, turning point, BT no FC e no DROP e os IAE por
+fase), a taxa de acerto da detecção do FC e a fração de lotes cortados por cor, pronta para o TCC 2.
 
 Para experimentar o fluxo antes de ter dados reais:
 
@@ -171,7 +210,7 @@ Para experimentar o fluxo antes de ter dados reais:
 | `camera ok=0` | nenhuma leitura válida há 5 s: fios TX/RX invertidos, GND não comum, câmera sem 5 V, ou ROI estourada/escura o tempo todo. Veja `cam_n`, `cam_ntot` e `cam_link_ms` no log ou no `STATUS` |
 | `cam_n = 0` em segundos isolados | janela sem quadro válido (*frame_nok*): a cor anterior é mantida e o corte por cor só pausa. Se `cam_ntot = 0`, feche o vídeo da interface web durante a torra |
 | Leitura da câmera falha só com o soprador ligado | interferência do motor: veja `cam_bad` (UART) e `cam_rst` + `# cam boot reset=BROWNOUT` no `STATUS` (alimentação). Alimente a ESP32-CAM por regulador 5 V próprio com 470-1000 µF + 100 nF junto ao pino, GND em estrela, cabo da UART trançado com GND e curto, e capacitor de 100 nF + diodo nos terminais do motor do soprador |
-| Torra corta por `COLOR` logo com DTR = 10 % | alvo de L\* claro demais para a calibração da câmera: deixe `drop_l_star = 0`, torre pelo DTR e use o `final_L` do `analyze_roast.py` como alvo |
+| Torra corta por `COLOR` logo com DTR = 10 % | L\* da câmera deslocado em relação à calibração (exposição, LED ou ROI mudaram; compare o `l_verde` com o da torra de calibração) ou alvo claro demais: fixe a exposição e recalibre `drop_l_star` com o `final_L` de uma torra MTMT cortada por DTR |
 | `fs_medida` muito diferente de ~86 800 Hz | peculiaridade do I2S-ADC; anote e confira `kAudioFs` |
 | Muitos `pops` antes de 190 °C, ou FC homologado cedo demais | limiar baixo ou ganho do microfone alto demais |
 | Perfil editado sem efeito | faltou `python tools/gen_profiles.py` e regravar o controlador |

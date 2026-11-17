@@ -94,10 +94,11 @@ class FopdtPlant:
         self.temp = m.t_amb if temp0 is None else temp0
         self.buf = [0.0] * max(int(round(m.theta / ts)), 0)
 
-    def step(self, u: float) -> float:
+    def step(self, u: float, sink: float = 0.0) -> float:
+        """sink: calor absorvido pelos grãos frios, em °C equivalentes de K·u."""
         self.buf.append(u)
         u_eff = self.buf.pop(0)
-        self.temp += self.ts * (self.m.k * u_eff + self.m.t_amb - self.temp) / self.m.tau
+        self.temp += self.ts * (self.m.k * u_eff + self.m.t_amb - self.temp - sink) / self.m.tau
         return self.temp
 
 
@@ -206,17 +207,24 @@ class SimResult:
 
 
 def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
-                   fc_temp: float = 200.0, charge_temp: float = 80.0, settle_s: float = 60.0,
+                   fc_temp: float = 200.0, charge_temp: float | None = None, settle_s: float = 60.0,
                    use_ff: bool = True, t_max: float = 1800.0, noise_c: float = 0.25,
-                   seed: int = 1) -> SimResult:
+                   seed: int = 1, bean_sink: float = 90.0, charge_tau_s: float = 20.0) -> SimResult:
     """Simula do CHARGE até o DROP. O FC é marcado quando a BT cruza fc_temp.
 
+    Espelha o firmware: a leitura parte da temperatura de carga (padrão: charge_temp_c
+    do perfil) e cai pelo calor absorvido pelos grãos (bean_sink·exp(−t/30 s), como nas
+    torras de 16 e 17/11/2026); o SP parte da BT e converge para a curva com
+    charge_tau_s; o feedforward usa a inclinação da curva.
     A medição imita o MAX6675: ruído gaussiano (noise_c) e quantização de 0,25 °C.
     """
     rng = np.random.default_rng(seed)
+    if charge_temp is None:
+        charge_temp = float(profile.get("charge_temp_c", profile["points"][0][1]))
     pl = FopdtPlant(plant, temp0=charge_temp)
     pid = Pid(gains)
     pid.reset(charge_temp)
+    charge_offset = charge_temp - profile_setpoint(profile["points"], 0.0)[0]
     pts = profile["points"]
     dev_ror = profile["dev_ror_c_per_min"] / 60.0
     dtr_target = profile["dtr_target"]
@@ -233,6 +241,8 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
             t_fc, bt_fc = t, bt
         if t_fc is None:
             sp, slope = profile_setpoint(pts, t)
+            if charge_tau_s > 0 and t < 8 * charge_tau_s:
+                sp += charge_offset * math.exp(-t / charge_tau_s)
         else:
             sp = min(bt_fc + dev_ror * (t - t_fc), max_bt)
             slope = dev_ror if sp < max_bt else 0.0
@@ -243,7 +253,7 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
         rows.append((t, bt, sp, u))
         if drop is not None:
             break
-        pl.step(u)
+        pl.step(u, bean_sink * math.exp(-t / 30.0) if t_fc is None else 0.0)
         t += 1.0
     arr = np.array(rows)
     tt, bt, sp, u = arr.T

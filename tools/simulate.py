@@ -33,6 +33,7 @@ def synthetic_hue(bt: float) -> float:
 def to_log_rows(profile: dict, res, t0_ms: int = 100000) -> list[dict]:
     rows = []
     dry_end = profile["dry_end_temp_c"]
+    t_tp = min(profile["points"], key=lambda p: p[1])[0]  # DRY_END só depois do vale
     state = "DRYING"
     prev = None
     ror_hist: list[tuple[float, float]] = []
@@ -40,7 +41,7 @@ def to_log_rows(profile: dict, res, t0_ms: int = 100000) -> list[dict]:
         event = ""
         if prev is None:
             event = "CHARGE"
-        if state == "DRYING" and bt >= dry_end:
+        if state == "DRYING" and bt >= dry_end and t >= t_tp:
             state, event = "MAILLARD", "DRY_END"
         if res.fc_time is not None and t >= res.fc_time and state != "DEVELOPMENT":
             state, event = "DEVELOPMENT", "FC"

@@ -66,6 +66,18 @@ def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = No
         i_tp = drying["bt"].idxmin()
         out["tp_time_s"] = float(drying.loc[i_tp, "t"] - t_charge)
         out["tp_bt_c"] = float(drying.loc[i_tp, "bt"])
+    # IAE por fase, como em Fenz (2024): secagem (CHARGE -> DRY_END) e pirólise
+    # (DRY_END -> DROP), sem descartar o transitório da carga; MIAE = IAE / duração.
+    t_end = t_drop_abs if t_drop_abs is not None else roast["t"].max()
+    def _iae(t0, t1):
+        seg = df[(df["t"] >= t0) & (df["t"] < t1) & (df["sp"] > 0)]
+        return iae(seg["sp"], seg["bt"], ts) if len(seg) else math.nan
+    if t_dry is not None:
+        out["iae_seca_c_s"] = _iae(t_charge, t_dry)
+        out["iae_piro_c_s"] = _iae(t_dry, t_end)
+    out["iae_torra_c_s"] = _iae(t_charge, t_end)
+    if out["drop_time_s"]:
+        out["miae_c"] = out["iae_torra_c_s"] / out["drop_time_s"]
     if out["fc_time_s"] is not None and out["drop_time_s"]:
         dev = out["drop_time_s"] - out["fc_time_s"]
         out["dev_time_s"] = dev
@@ -81,6 +93,12 @@ def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = No
     cam = before_drop[cam_rows].tail(color_samples)
     for col in ("hue", "sat", "val", "L", "a", "b"):
         out[f"final_{col}"] = float(cam[col].mean()) if len(cam) else None
+    # L* do grão verde logo após a carga (leito já fluidizado): referência da câmera.
+    # Com exposição, ganho, LED e ROI fixos ele se repete de lote a lote; se variar,
+    # o alvo absoluto de drop_l_star deixa de valer (17/11/2026: 47,4 a 54,8 entre torras).
+    green = before_drop[cam_rows & (before_drop["t"] >= t_charge + 15.0)
+                        & (before_drop["t"] <= t_charge + 45.0)]
+    out["l_verde"] = float(green["L"].median()) if len(green) else None
 
     if mass_in and mass_out:
         out["mass_loss_pct"] = 100.0 * (mass_in - mass_out) / mass_in
