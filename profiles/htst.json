@@ -5,7 +5,7 @@
   "fan_roast_pct": 90,
   "fan_cool_pct": 100,
   "dry_end_temp_c": 155,
-  "fc_arm_temp_c": 188,
+  "fc_arm_temp_c": 185,
   "fc_fallback_temp_c": 202,
   "dev_ror_c_per_min": 11.5,
   "dtr_target": 0.15,
