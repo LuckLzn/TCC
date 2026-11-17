@@ -69,6 +69,10 @@ SP(t) ──►(+)─► PID (posicional, anti-windup por clamping, D na mediç�
   saturação real.
 - O **feedforward** usa o modelo da Fase 1 e resolve o erro de regime em rampa, que um PI sozinho
   não elimina numa planta tipo 0. `MODEL;0` (K = 0) desliga o feedforward.
+- No **pré-aquecimento** (câmara vazia) o ganho estático é outro: na torra de 16/11/2026, 68 %
+  seguravam 155 °C (K ≈ 1,92 °C/%), contra K ≈ 2,9 com grãos. Com o K da torra, o feedforward
+  previa 45 % e o integrador levou ~150 s para cobrir os 22 % restantes. O PREHEAT usa
+  `preheat_k`, reaprendido a cada CHARGE (média com o valor anterior) e gravado com `SAVE`.
 - A potência pedida é linear em potência. `phase_angle.cpp` inverte a eq. (6) para achar o ângulo
   de disparo; `ZCOFF;<µs>` compensa o atraso do detector de zero do módulo.
 - **Intertravamento do soprador** (`main.cpp`): com o soprador abaixo de `cfg::kMinSafeFanPct`
@@ -110,6 +114,18 @@ stateDiagram-v2
 - O arme do detector acústico é **travado** (latch) na `MAILLARD`: oscilações de ±1 °C em torno de
   190 °C não zeram a contagem. Estalos recebidos antes do arme são descartados.
 
+### Turning point: potência mantida e SP re-ancorado
+
+Logo após a carga a BT ainda lê o ar quente e cai até o turning point (TP). Na torra de
+16/11/2026 ela foi de 153 para 120,5 °C em 44 s, enquanto a curva pedia 100-115 °C: com erro
+negativo, o PID zerou a resistência por 17 s justamente quando os grãos frios precisavam de calor.
+
+Agora, da carga até o TP, a resistência fica na potência do fim do pré-aquecimento
+(`HeaterMode::Hold`). O TP é a BT subir `tp_rise_c` (1 °C) acima do mínimo, depois de `tp_min_s`
+(10 s), ou `tp_max_s` (90 s) sem TP. No TP o PID assume com a integral do pré-aquecimento e o SP
+parte da BT medida: `SP = curva(t) + (BT_TP − curva(t_TP))·(1 − (t − t_TP)/tp_merge_s)`, que
+converge para a curva em `tp_merge_s` (90 s). O evento `TP` aparece no log.
+
 ### Por que re-ancorar o SP no first crack
 
 Até o FC, o SP segue a curva do perfil. No instante do FC, o SP passa a partir da BT real naquele
@@ -140,14 +156,19 @@ fim da curva é o fallback por tempo. O FC esperado sai do balanço
 
 | Perfil | Curva (FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
 |---|---|---|---|---|---|---|---|---|
-| HTST | 120 °C → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | L\* ≤ 52,5 | 215 °C |
-| MTMT | 100 °C → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | L\* ≤ 52,5 | 218 °C |
-| LTLT | 90 °C → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | L\* ≤ 52,5 | 222 °C |
+| HTST | 120 °C → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | desligado | 215 °C |
+| MTMT | 100 °C → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | desligado | 218 °C |
+| LTLT | 90 °C → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | desligado | 222 °C |
 
-Comuns: soprador 100 % no resfriamento; corte por cor com 5 s acumulados (decaimento 1). O alvo de
-L\* é o mesmo nos três perfis porque a literatura compara HTST e LTLT no mesmo grau de torra
-(Baggenstoss et al., 2008; Schenker et al., 2000); o valor absoluto da câmera ainda precisa de
-calibração em bancada. Fim da secagem: 155 / 158 / 160 °C.
+Comuns: soprador 100 % no resfriamento. Fim da secagem: 155 / 158 / 160 °C.
+
+**Corte por cor desligado até calibrar.** Na torra de 16/11/2026 a câmera mediu L\* ≈ 50-60 na
+secagem, ≈ 34 no FC e ≈ 28 aos 43 s de desenvolvimento: o alvo de 52,5 já estava atingido na
+DEVELOPMENT e o corte saiu no primeiro instante permitido (DTR = 10 %), em vez dos 18 % do MTMT.
+Para calibrar: torrar com o corte só pelo DTR, ler no log o L\* médio dos últimos 10 s antes do
+DROP (`analyze_roast.py`, `final_L`) e usar esse valor como `drop_l_star`, igual nos três perfis
+(a literatura compara HTST e LTLT no mesmo grau de torra: Baggenstoss et al., 2008; Schenker et
+al., 2000).
 
 ## Segurança (RNF-03)
 
@@ -203,9 +224,13 @@ zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
 - AWB, AEC e AGC devem ficar **travados** durante a torra (`LOCK` ou exposição fixa com `EXP`),
   porque correção automática falsearia a evolução da cor. Se a configuração salva tiver `aec=1`, a
   câmera faz automático por 3 s e trava a cada boot.
-- No controlador, `cam_ok = 0` só quando não chega leitura válida por 3 s (câmera parada, UART
+- No controlador, `cam_ok = 0` só quando não chega leitura válida por 5 s (câmera parada, UART
   caída ou ROI sem pixels úteis de forma persistente) — e aí o critério de cor é zerado. Uma janela
   vazia isolada não derruba `cam_ok`.
+- Na torra de 16/11/2026 faltaram leituras em 24,7 % dos segundos com o soprador ligado e em 0,4 %
+  com ele desligado (pior no resfriamento, soprador a 100 %): o problema é elétrico, ligado ao motor
+  do soprador, e não de configuração. As colunas `cam_bad` e `cam_rst` e a linha `# cam boot` no
+  `STATUS` separam linha corrompida na UART de reinício da câmera por queda de 5 V.
 - Interface web de ajuste (`CAM_WIFI_DEBUG=1`): rede `torrador-cam`, página `http://192.168.4.1/`
   com vídeo ao vivo (porta 81, `/stream`), ROI arrastável, histograma, valores medidos, controles de
   todos os parâmetros, travar/salvar e foto em JPEG (`/snap`).
@@ -216,7 +241,8 @@ zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
 `$CAM,<ms>,<H>,<S>,<V>,<L>,<a>,<b>,<frac_valida>,<n_ok>,<n_tot>*HH`, com checksum XOR no estilo
 NMEA. `n_ok` = quadros válidos usados na janela de 1 s, `n_tot` = quadros capturados. O formato
 antigo, sem os dois últimos campos, ainda é aceito.
-Linhas que começam com `#` são respostas da câmera (ex.: `INFO`) e aparecem no `STATUS`.
+Linhas que começam com `#` são respostas da câmera (ex.: `INFO`) e aparecem no `STATUS`. No boot
+a câmera envia `# cam boot reset=<motivo>` (ex.: `BROWNOUT`).
 
 ### Controlador → câmera
 `CAM:<comando>` na USB é repassado pela UART2: `LOCK`, `EXP;<aec>;<agc>`, `ROI;x;y;w;h`
@@ -225,7 +251,7 @@ Linhas que começam com `#` são respostas da câmera (ex.: `INFO`) e aparecem n
 
 ### USB: modo LOG (padrão)
 Cabeçalho `H,...` e uma linha `D,...` por segundo:
-`t_ms,state,bt,sp,ror,heater,fan,hue,sat,val,L,a,b,cam_ok,pops,armed,snr,event,drop,roast_s,dev_s,dtr,fc_s,fault,cam_n,cam_ntot,cam_vf,cam_link_ms`
+`t_ms,state,bt,sp,ror,heater,fan,hue,sat,val,L,a,b,cam_ok,pops,armed,snr,event,drop,roast_s,dev_s,dtr,fc_s,fault,cam_n,cam_ntot,cam_vf,cam_link_ms,cam_bad,cam_rst`
 
 As cores (`hue`…`b`) são sempre a última leitura válida. Diagnóstico da câmera:
 
@@ -234,7 +260,9 @@ As cores (`hue`…`b`) são sempre a última leitura válida. Diagnóstico da c�
 | `cam_n = 0` com `cam_ntot > 0` | quadros capturados, mas sem pixels úteis (ROI/exposição/LED) |
 | `cam_n = 0` com `cam_ntot = 0` | a câmera não capturou nada na janela (travada, `LOCK`, vídeo web disputando o sensor) |
 | `cam_link_ms > 1500` ou `-1` | linhas `$CAM` não chegam (fiação, alimentação, câmera reiniciando) |
-| `cam_ok = 0` | nenhuma leitura válida há 3 s: falha real |
+| `cam_bad` aumenta | linhas chegaram corrompidas: ruído na UART (cabo, GND, soprador) |
+| `cam_rst` aumenta | a câmera reiniciou; o motivo fica no `STATUS` (`BROWNOUT` = queda de 5 V) |
+| `cam_ok = 0` | nenhuma leitura válida há 5 s: falha real |
 
 ### USB: modo ARTISAN (`MODE;ARTISAN`)
 Emulação TC4. No Artisan: *Config → Device → TC4*, 115200 baud, canais `CHAN;1200`.

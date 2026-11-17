@@ -37,6 +37,7 @@ def make_log(path: Path, fc_event="FC", offset=2.0, hue_end=25.0):
                    hue=hue_end if i > 400 else 60.0, L=30.0)
         if i in (300, 301, 450):  # janelas sem quadro válido: cor repetida, sem cam_nok
             row.update(cam_n=0, cam_vf=0.0, hue=99.0)
+        row.update(cam_rst=1 if i >= 420 else 0, cam_bad=3 if i >= 300 else 1)
         rows.append(row)
     pd.DataFrame(rows, columns=LOG_COLUMNS).to_csv(path, index=False)
     return path
@@ -44,7 +45,7 @@ def make_log(path: Path, fc_event="FC", offset=2.0, hue_end=25.0):
 
 def test_parse_log_line():
     line = "D," + ",".join(["1000", "DRYING"] + ["1.5"] * 15 + ["", ""] + ["1"] * 4 + ["NONE"]
-                           + ["3", "4", "0.85", "120"])
+                           + ["3", "4", "0.85", "120", "2", "0"])
     row = parse_log_line(line)
     assert row["state"] == "DRYING" and row["bt"] == 1.5 and row["event"] == ""
     assert row["cam_n"] == 3 and row["cam_link_ms"] == 120
@@ -79,6 +80,7 @@ def test_analyze_camera_diagnostics(tmp_path):
     assert r["cam_nok_s"] == 0
     assert r["cam_frame_nok_s"] == 3
     assert r["cam_link_gap_s"] == 0
+    assert r["cam_resets"] == 1 and r["cam_bad_lines"] == 2
     assert r["final_hue"] == 25.0  # janela repetida (hue=99) fica fora da cor final
 
 

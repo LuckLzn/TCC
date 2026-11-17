@@ -45,6 +45,8 @@ struct Telemetry {
   CamSample cam;              // última leitura válida (mantida nas janelas vazias)
   CamSample cam_raw;          // última linha $CAM recebida (n_ok, n_tot, frac_valida)
   uint32_t cam_link_ms = 0;   // idade da última linha $CAM (enlace UART)
+  uint32_t cam_bad = 0;       // linhas $CAM corrompidas (checksum/formato), acumulado
+  uint32_t cam_rst = 0;       // reinícios da câmera detectados (relógio dela voltou), acumulado
   uint8_t pops = 0;
   bool armed = false;
   float snr = 0;
@@ -63,6 +65,8 @@ CamSample g_cam_raw;      // última linha $CAM recebida, válida ou não
 uint32_t g_cam_rx_ms = 0;     // última linha $CAM íntegra (enlace vivo)
 uint32_t g_cam_good_ms = 0;   // última leitura válida
 uint32_t g_cam_lines = 0, g_cam_bad = 0;
+uint32_t g_cam_resets = 0;  // millis() da câmera voltou para trás: ela reiniciou
+char g_cam_boot[64] = "";   // última linha "# cam boot ..." (motivo do reinício)
 char g_cam_info[120] = "";  // última linha "#..." enviada pela câmera (resposta a INFO)
 
 QueueHandle_t g_cmd_q;  // Command: CommTask/botão -> ControlTask
@@ -120,6 +124,9 @@ void controlTask(void*) {
   bool crack_armed = false;
   uint32_t fan_on_since_ms = 0;
   uint32_t last_cam_ms = 0;  // carimbo da última linha $CAM entregue à FSM
+  float u_pid_last = 0.0f;   // última saída do PID (pré-aquecimento -> potência do Hold)
+  float u_hold = 0.0f;       // potência mantida da carga até o turning point
+  float sp_last = 0.0f, bt_last = 0.0f;
 
   TickType_t last_wake = xTaskGetTickCount();
   for (;;) {
@@ -222,10 +229,12 @@ void controlTask(void*) {
     }
     PidGains gains;
     FopdtModel model;
+    float preheat_k;
     {
       Lock l;
       gains = g_settings.gains;
       model = g_settings.model;
+      preheat_k = g_settings.preheat_k;
     }
     pid.setGains(gains);
 
@@ -284,14 +293,37 @@ void controlTask(void*) {
     if (o.event == RoastEvent::Charge) pops.reset();
 
     // 6) Lei de controle
+    if (o.event == RoastEvent::Charge) {
+      // Potência do fim do pré-aquecimento, mantida até o turning point.
+      u_hold = u_pid_last;
+      // Reaprende o ganho da câmara vazia se o pré-aquecimento estava assentado.
+      if (u_pid_last > 5.0f && u_pid_last < 95.0f && fabsf(sp_last - bt_last) <= 1.5f) {
+        const float k_new = (bt_last - model.t_amb) / u_pid_last;
+        if (k_new > 0.5f && k_new < 6.0f) {
+          preheat_k = 0.5f * preheat_k + 0.5f * k_new;
+          Lock l;
+          g_settings.preheat_k = preheat_k;  // RAM; SAVE grava na NVS
+        }
+      }
+    }
     float u = 0.0f;
     if (o.heater == HeaterMode::Pid) {
-      if (prev_mode != HeaterMode::Pid) pid.reset(bt);
-      u = pid.update(o.sp_c, bt, fopdtFeedforward(model, o.sp_c, o.sp_slope_c_per_s));
+      if (prev_mode == HeaterMode::Hold)
+        pid.resume(bt);  // a integral do pré-aquecimento segue para a torra
+      else if (prev_mode != HeaterMode::Pid)
+        pid.reset(bt);
+      FopdtModel m = model;
+      if (o.state == State::Preheat && preheat_k > 0.0f) m.k = preheat_k;  // câmara vazia
+      u = pid.update(o.sp_c, bt, fopdtFeedforward(m, o.sp_c, o.sp_slope_c_per_s));
+      u_pid_last = u;
     } else if (o.heater == HeaterMode::OpenLoop) {
       u = o.open_loop_pct;
+    } else if (o.heater == HeaterMode::Hold) {
+      u = u_hold;
     }
     prev_mode = o.heater;
+    sp_last = o.sp_c;
+    bt_last = bt;
 
     float fan_pct = o.fan_pct;
     const bool forced_fan = o.state == State::Cooling || o.state == State::Fault;
@@ -335,7 +367,7 @@ void controlTask(void*) {
       g_tel.t_ms = now;
       g_tel.state = o.state;
       g_tel.bt = bt;
-      g_tel.sp = o.heater == HeaterMode::Pid ? o.sp_c : 0.0f;
+      g_tel.sp = (o.heater == HeaterMode::Pid || o.heater == HeaterMode::Hold) ? o.sp_c : 0.0f;
       g_tel.ror = ror.rorPerMin();
       g_tel.heater = u;
       g_tel.fan = fan_pct;
@@ -344,6 +376,8 @@ void controlTask(void*) {
       g_tel.cam = cam;
       g_tel.cam_raw = cam_raw;
       g_tel.cam_link_ms = cam_link_ms;
+      g_tel.cam_bad = g_cam_bad;
+      g_tel.cam_rst = g_cam_resets;
       g_tel.pops = static_cast<uint8_t>(in.pops_in_window);
       g_tel.armed = o.crack_armed;
       g_tel.snr = g_audio_snr_peak;  // pico do último ~1 s, comparável a crack_threshold
@@ -442,6 +476,7 @@ void camRxTask(void*) {
         if (parseCamLine(line, s)) {
           Lock l;
           const uint32_t t = millis();
+          if (g_cam_lines > 0 && s.cam_ms + 2000u < g_cam_raw.cam_ms) g_cam_resets++;
           g_cam_raw = s;
           g_cam_rx_ms = t;
           if (s.fresh(cfg::kCamMinValidFrac)) {  // janela vazia (frame_nok) mantém a anterior
@@ -454,7 +489,10 @@ void camRxTask(void*) {
           g_cam_bad++;
         } else if (n > 0 && line[0] == '#') {
           Lock l;
-          strncpy(g_cam_info, line, sizeof(g_cam_info) - 1);
+          if (!strncmp(line, "# cam boot", 10))
+            strncpy(g_cam_boot, line, sizeof(g_cam_boot) - 1);
+          else
+            strncpy(g_cam_info, line, sizeof(g_cam_info) - 1);
         }
         n = 0;
       } else if (n < sizeof(line) - 1) {
@@ -473,19 +511,20 @@ void camRxTask(void*) {
 void printHeader() {
   Serial.println(
       "H,t_ms,state,bt,sp,ror,heater,fan,hue,sat,val,L,a,b,cam_ok,pops,armed,snr,event,drop,"
-      "roast_s,dev_s,dtr,fc_s,fault,cam_n,cam_ntot,cam_vf,cam_link_ms");
+      "roast_s,dev_s,dtr,fc_s,fault,cam_n,cam_ntot,cam_vf,cam_link_ms,cam_bad,cam_rst");
 }
 
 void printLogLine(const Telemetry& t) {
   Serial.printf(
       "D,%lu,%s,%.2f,%.2f,%.2f,%.1f,%.1f,%.2f,%.4f,%.4f,%.2f,%.2f,%.2f,%d,%u,%d,%.2f,%s,%s,%.1f,"
-      "%.1f,%.4f,%.1f,%s,%u,%u,%.3f,%ld\n",
+      "%.1f,%.4f,%.1f,%s,%u,%u,%.3f,%ld,%lu,%lu\n",
       static_cast<unsigned long>(t.t_ms), stateName(t.state), t.bt, t.sp, t.ror, t.heater, t.fan,
       t.cam.h, t.cam.s, t.cam.v, t.cam.l, t.cam.a, t.cam.b, t.cam_ok ? 1 : 0, t.pops,
       t.armed ? 1 : 0, t.snr, eventName(t.event), dropReasonName(t.drop), t.roast_s, t.dev_s, t.dtr,
       t.fc_s, faultName(t.fault), static_cast<unsigned>(t.cam_raw.frames),
       static_cast<unsigned>(t.cam_raw.frames_total), t.cam_raw.valid_frac,
-      t.cam_link_ms == UINT32_MAX ? -1L : static_cast<long>(t.cam_link_ms));
+      t.cam_link_ms == UINT32_MAX ? -1L : static_cast<long>(t.cam_link_ms),
+      static_cast<unsigned long>(t.cam_bad), static_cast<unsigned long>(t.cam_rst));
 }
 
 void printStatus() {
@@ -493,20 +532,26 @@ void printStatus() {
   Telemetry t;
   uint32_t lines, bad;
   char info[sizeof(g_cam_info)];
+  char boot[sizeof(g_cam_boot)];
+  uint32_t resets;
   {
     Lock l;
     s = g_settings;
     t = g_tel;
     lines = g_cam_lines;
     bad = g_cam_bad;
+    resets = g_cam_resets;
     memcpy(info, g_cam_info, sizeof(info));
+    memcpy(boot, g_cam_boot, sizeof(boot));
   }
   Serial.printf("# estado=%s perfil=%s BT=%.2f SP=%.2f pot=%.1f%% fan=%.1f%% falha=%s pronto=%d\n",
                 stateName(t.state), s.profile, t.bt, t.sp, t.heater, t.fan, faultName(t.fault),
                 t.preheat_ready);
-  Serial.printf("# PID kp=%.4f ki=%.5f kd=%.4f | modelo K=%.3f tau=%.1f theta=%.1f Tamb=%.1f\n",
-                s.gains.kp, s.gains.ki, s.gains.kd, s.model.k, s.model.tau, s.model.theta,
-                s.model.t_amb);
+  Serial.printf(
+      "# PID kp=%.4f ki=%.5f kd=%.4f | modelo K=%.3f tau=%.1f theta=%.1f Tamb=%.1f | "
+      "K pre-aquec.=%.3f\n",
+      s.gains.kp, s.gains.ki, s.gains.kd, s.model.k, s.model.tau, s.model.theta, s.model.t_amb,
+      s.preheat_k);
   Serial.printf("# crack thr=%.2f b/l=%.2f | audio ok=%d fs_medida=%.0f Hz | ZC n=%lu off=%ld us\n",
                 s.crack_threshold, s.crack_band_over_low, g_audio_ok, g_audio_fs,
                 static_cast<unsigned long>(dimmer::zeroCrossCount()),
@@ -518,6 +563,8 @@ void printStatus() {
       static_cast<unsigned>(t.cam_raw.frames), static_cast<unsigned>(t.cam_raw.frames_total),
       t.cam_raw.valid_frac, t.cam_link_ms == UINT32_MAX ? -1L : static_cast<long>(t.cam_link_ms),
       s.artisan_mode ? "ARTISAN" : "LOG");
+  Serial.printf("# camera reinicios=%lu %s\n", static_cast<unsigned long>(resets),
+                boot[0] ? boot : "");
   if (info[0]) Serial.println(info);
 }
 

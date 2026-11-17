@@ -23,6 +23,7 @@ const char* eventName(RoastEvent e) {
     case RoastEvent::None: return "";
     case RoastEvent::Start: return "START";
     case RoastEvent::Charge: return "CHARGE";
+    case RoastEvent::TurningPoint: return "TP";
     case RoastEvent::DryEnd: return "DRY_END";
     case RoastEvent::FirstCrack: return "FC";
     case RoastEvent::FirstCrackFallback: return "FC_FALLBACK";
@@ -59,6 +60,27 @@ void RoastFsm::dropTo(FsmOutputs& out, DropReason r) {
   drop_reason_ = r;
   out.drop_reason = r;
   enter(State::Cooling, out, r == DropReason::Abort ? RoastEvent::None : RoastEvent::Drop);
+}
+
+void RoastFsm::markTurningPoint(const FsmInputs& in) {
+  tp_done_ = true;
+  t_tp_ = in.t_s;
+  tp_offset_ = in.bt_c - profile_.setpoint(in.t_s - t_charge_);
+}
+
+float RoastFsm::anchoredSetpoint(float t_abs, float t, float* slope) const {
+  float sp = profile_.setpoint(t);
+  float ds = profile_.setpointSlope(t);
+  if (tp_done_ && cfg_.tp_merge_s > 0.0f) {
+    const float since = t_abs - t_tp_;
+    if (since < cfg_.tp_merge_s) {
+      const float w = 1.0f - (since > 0.0f ? since : 0.0f) / cfg_.tp_merge_s;
+      sp += tp_offset_ * w;
+      ds -= tp_offset_ / cfg_.tp_merge_s;
+    }
+  }
+  if (slope) *slope = ds;
+  return sp;
 }
 
 void RoastFsm::resetColorHold() {
@@ -131,6 +153,9 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
       case State::Done:
         if (in.cmd_start && profile_.valid()) {
           t_fc_ = -1.0f;
+          t_tp_ = -1.0f;
+          tp_done_ = false;
+          tp_offset_ = 0.0f;
           fc_armed_ = false;
           resetColorHold();
           drop_reason_ = DropReason::None;
@@ -150,17 +175,30 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
       case State::Preheat:
         if (in.cmd_charge) {
           t_charge_ = in.t_s;
+          tp_done_ = false;
+          t_tp_ = -1.0f;
+          tp_offset_ = 0.0f;
+          bt_min_ = in.bt_c;
           enter(State::Drying, out, RoastEvent::Charge);
         }
         break;
 
-      case State::Drying:
+      case State::Drying: {
+        const float since_charge = in.t_s - t_charge_;
+        if (!tp_done_ && in.bt_c < bt_min_) bt_min_ = in.bt_c;
         if (in.cmd_drop) {
           dropTo(out, DropReason::Manual);
         } else if (in.bt_c >= profile_.dry_end_temp_c) {
+          if (!tp_done_) markTurningPoint(in);  // BT já alta: sem fase de espera
           enter(State::Maillard, out, RoastEvent::DryEnd);
+        } else if (!tp_done_ && ((since_charge >= cfg_.tp_min_s &&
+                                  in.bt_c >= bt_min_ + cfg_.tp_rise_c) ||
+                                 since_charge >= cfg_.tp_max_s)) {
+          markTurningPoint(in);
+          out.event = RoastEvent::TurningPoint;
         }
         break;
+      }
 
       case State::Maillard: {
         if (in.bt_c >= profile_.fc_arm_temp_c) fc_armed_ = true;  // latch
@@ -239,9 +277,9 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
     case State::Drying:
     case State::Maillard: {
       const float t = in.t_s - t_charge_;
-      out.heater = HeaterMode::Pid;
-      out.sp_c = profile_.setpoint(t);
-      out.sp_slope_c_per_s = profile_.setpointSlope(t);
+      // Até o TP: potência do pré-aquecimento mantida; o SP mostrado é a curva.
+      out.heater = tp_done_ ? HeaterMode::Pid : HeaterMode::Hold;
+      out.sp_c = anchoredSetpoint(in.t_s, t, &out.sp_slope_c_per_s);
       out.fan_pct = profile_.fan_roast_pct;
       out.crack_armed = state_ == State::Maillard && fc_armed_;
       out.roast_time_s = t;
@@ -290,6 +328,7 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
   }
 
   if (t_fc_ >= 0.0f) out.fc_time_s = t_fc_ - t_charge_;
+  if (t_tp_ >= 0.0f) out.tp_time_s = t_tp_ - t_charge_;
   if (out.roast_time_s > 0.0f) out.dtr = out.dev_time_s / out.roast_time_s;
   return out;
 }

@@ -168,9 +168,10 @@ Para experimentar o fluxo antes de ter dados reais:
 | `FAULT FAN_LOW` | soprador abaixo de 35 % com a resistência ligada por 3 s |
 | Resistência em 0 % com o PID pedindo potência | intertravamento: soprador < 35 % ou nos 2 s de pré-ventilação |
 | Resistência sempre em 99 % ou 0 % | ganhos/modelo absurdos: `STATUS`, conferir `MODEL` e `GAINS` |
-| `camera ok=0` | nenhuma leitura válida há 3 s: fios TX/RX invertidos, GND não comum, câmera sem 5 V, ou ROI estourada/escura o tempo todo. Veja `cam_n`, `cam_ntot` e `cam_link_ms` no log ou no `STATUS` |
+| `camera ok=0` | nenhuma leitura válida há 5 s: fios TX/RX invertidos, GND não comum, câmera sem 5 V, ou ROI estourada/escura o tempo todo. Veja `cam_n`, `cam_ntot` e `cam_link_ms` no log ou no `STATUS` |
 | `cam_n = 0` em segundos isolados | janela sem quadro válido (*frame_nok*): a cor anterior é mantida e o corte por cor só pausa. Se `cam_ntot = 0`, feche o vídeo da interface web durante a torra |
-| MTMT nunca corta por cor | `cam_ok=0` na DEVELOPMENT, L\* acima de 52,5 ou firmware antigo sem o L\* ligado à FSM |
+| Leitura da câmera falha só com o soprador ligado | interferência do motor: veja `cam_bad` (UART) e `cam_rst` + `# cam boot reset=BROWNOUT` no `STATUS` (alimentação). Alimente a ESP32-CAM por regulador 5 V próprio com 470-1000 µF + 100 nF junto ao pino, GND em estrela, cabo da UART trançado com GND e curto, e capacitor de 100 nF + diodo nos terminais do motor do soprador |
+| Torra corta por `COLOR` logo com DTR = 10 % | alvo de L\* claro demais para a calibração da câmera: deixe `drop_l_star = 0`, torre pelo DTR e use o `final_L` do `analyze_roast.py` como alvo |
 | `fs_medida` muito diferente de ~86 800 Hz | peculiaridade do I2S-ADC; anote e confira `kAudioFs` |
 | Muitos `pops` antes de 190 °C, ou FC homologado cedo demais | limiar baixo ou ganho do microfone alto demais |
 | Perfil editado sem efeito | faltou `python tools/gen_profiles.py` e regravar o controlador |

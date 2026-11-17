@@ -24,11 +24,12 @@ struct FopdtPlant {
   FopdtPlant(float k_, float tau_, float theta_, float t_amb_)
       : k(k_), tau(tau_), theta(theta_), t_amb(t_amb_), temp(t_amb_),
         delay(static_cast<size_t>(theta_), 0.0f) {}
+  float sink = 0.0f;  // calor absorvido pelos grãos frios [°C equivalentes de K*u]
   float step(float u) {
     delay.push_back(u);
     const float u_eff = delay.front();
     delay.pop_front();
-    temp += (k * u_eff + t_amb - temp) / tau;
+    temp += (k * u_eff + t_amb - temp - sink) / tau;
     return temp;
   }
 };
@@ -42,10 +43,15 @@ struct RunResult {
   float dtr = 0.0f;
   float fc_time = -1.0f;
   int events = 0;
+  float tp_time = -1.0f;
+  float u_charge = 0.0f;     // potência no instante da carga
+  float u_min_hold = 1e9f;   // menor potência entre a carga e o TP
 };
 
+// bean_sink > 0: em vez de derrubar a leitura para 80 °C, a BT parte do ar quente e cai
+// pelo calor absorvido pelos grãos (decai em 30 s), como na torra de 16/11/2026.
 static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau, float plant_theta,
-                          bool cracks_audible = true) {
+                          bool cracks_audible = true, float bean_sink = 0.0f) {
   // Modelo "identificado" (usado pelo feedforward e pela sintonia).
   FopdtModel model;
   model.k = 2.6f;
@@ -85,19 +91,33 @@ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau
 
     const FsmOutputs o = fsm.step(in);
     if (o.event != RoastEvent::None) r.events++;
-    if (o.event == RoastEvent::Charge) plant.temp = 80.0f;  // grãos frios derrubam a leitura
+    if (o.event == RoastEvent::Charge) {
+      r.u_charge = u;
+      if (bean_sink <= 0.0f) plant.temp = 80.0f;  // grãos frios derrubam a leitura
+    }
+    if (o.event == RoastEvent::TurningPoint) r.tp_time = o.tp_time_s;
+    plant.sink = (bean_sink > 0.0f && o.roast_time_s > 0.0f && o.state == State::Drying)
+                     ? bean_sink * expf(-o.roast_time_s / 30.0f)
+                     : 0.0f;
     if (o.event == RoastEvent::FirstCrack) r.fc_acoustic = true;
 
     if (o.heater == HeaterMode::Pid) {
-      if (prev_mode != HeaterMode::Pid) pid.reset(bt);
+      if (prev_mode == HeaterMode::Hold)
+        pid.resume(bt);  // a integral do pré-aquecimento segue para a torra
+      else if (prev_mode != HeaterMode::Pid)
+        pid.reset(bt);
       const float ff = fopdtFeedforward(model, o.sp_c, o.sp_slope_c_per_s);
       u = pid.update(o.sp_c, bt, ff);
     } else if (o.heater == HeaterMode::OpenLoop) {
       u = o.open_loop_pct;
+    } else if (o.heater == HeaterMode::Hold) {
+      // mantém a potência do fim do pré-aquecimento até o turning point
     } else {
       u = 0.0f;
     }
     prev_mode = o.heater;
+    if (o.state == State::Drying && o.heater == HeaterMode::Hold && u < r.u_min_hold)
+      r.u_min_hold = u;
 
     // Critério de rastreamento: fase de torra, após o transitório da carga (60 s).
     const bool tracking = (o.state == State::Drying || o.state == State::Maillard ||
@@ -141,7 +161,7 @@ static void checkNominal(const Profile& p) {
   report(p.name, r);
   TEST_ASSERT_TRUE(r.done);
   TEST_ASSERT_TRUE(r.fc_acoustic);
-  TEST_ASSERT_EQUAL(6, r.events);  // START, CHARGE, DRY_END, FC, DROP, COOL_END
+  TEST_ASSERT_EQUAL(7, r.events);  // START, CHARGE, TP, DRY_END, FC, DROP, COOL_END
   TEST_ASSERT_TRUE(r.mean_abs_err <= 1.5f);  // RNF-01
   TEST_ASSERT_FLOAT_WITHIN(0.01f, p.dtr_target, r.dtr);
 }
@@ -156,6 +176,20 @@ void test_robust_to_model_mismatch() {
   report("MTMT mismatch", r);
   TEST_ASSERT_TRUE(r.done);
   TEST_ASSERT_TRUE(r.mean_abs_err <= 3.0f);
+}
+
+// Carga como na torra de 16/11/2026: a BT lê o ar quente (≈ 153 °C) e cai ~30 °C até o
+// turning point. A potência do pré-aquecimento é mantida até o TP (antes o SP da curva,
+// abaixo da BT, zerava a resistência) e o SP re-ancorado não força correção brusca.
+void test_charge_transient_holds_power_until_tp() {
+  const RunResult r = runRoast(profile_mtmt(), 2.6f, 90.0f, 8.0f, true, 90.0f);
+  report("MTMT carga real", r);
+  TEST_ASSERT_TRUE(r.done);
+  TEST_ASSERT_TRUE(r.tp_time >= 20.0f && r.tp_time <= 70.0f);
+  TEST_ASSERT_TRUE(r.u_charge > 30.0f);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, r.u_charge, r.u_min_hold);  // não cortou a resistência
+  TEST_ASSERT_TRUE(r.mean_abs_err <= 1.5f);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, profile_mtmt().dtr_target, r.dtr);
 }
 
 void test_fallback_when_crack_is_not_heard() {
@@ -173,5 +207,6 @@ int main(int, char**) {
   RUN_TEST(test_ltlt_nominal);
   RUN_TEST(test_robust_to_model_mismatch);
   RUN_TEST(test_fallback_when_crack_is_not_heard);
+  RUN_TEST(test_charge_transient_holds_power_until_tp);
   return UNITY_END();
 }

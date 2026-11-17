@@ -25,7 +25,7 @@ inline Profile profile_htst() {
   p.fc_fallback_temp_c = 202.000f;
   p.dev_ror_c_per_min = 11.500f;
   p.dtr_target = 0.150f;
-  p.drop_l_star = 52.500f;
+  p.drop_l_star = 0.000f;
   p.drop_hue_deg = 0.000f;
   p.drop_color_hold_s = 5.000f;
   p.drop_max_bt_c = 215.000f;
@@ -45,7 +45,7 @@ inline Profile profile_mtmt() {
   p.fc_fallback_temp_c = 203.000f;
   p.dev_ror_c_per_min = 9.200f;
   p.dtr_target = 0.180f;
-  p.drop_l_star = 52.500f;
+  p.drop_l_star = 0.000f;
   p.drop_hue_deg = 0.000f;
   p.drop_color_hold_s = 5.000f;
   p.drop_max_bt_c = 218.000f;
@@ -65,7 +65,7 @@ inline Profile profile_ltlt() {
   p.fc_fallback_temp_c = 205.000f;
   p.dev_ror_c_per_min = 6.200f;
   p.dtr_target = 0.220f;
-  p.drop_l_star = 52.500f;
+  p.drop_l_star = 0.000f;
   p.drop_hue_deg = 0.000f;
   p.drop_color_hold_s = 5.000f;
   p.drop_max_bt_c = 222.000f;

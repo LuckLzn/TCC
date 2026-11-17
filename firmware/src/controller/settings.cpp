@@ -23,6 +23,7 @@ void load(Settings& s) {
   s.model.tau = p.getFloat("mtau", s.model.tau);
   s.model.theta = p.getFloat("mth", s.model.theta);
   s.model.t_amb = p.getFloat("mamb", s.model.t_amb);
+  s.preheat_k = p.getFloat("pk", s.preheat_k);
   s.crack_threshold = p.getFloat("cthr", s.crack_threshold);
   s.crack_band_over_low = p.getFloat("cbol", s.crack_band_over_low);
   s.zc_offset_us = p.getInt("zcoff", s.zc_offset_us);
@@ -42,6 +43,7 @@ bool save(const Settings& s) {
   p.putFloat("mtau", s.model.tau);
   p.putFloat("mth", s.model.theta);
   p.putFloat("mamb", s.model.t_amb);
+  p.putFloat("pk", s.preheat_k);
   p.putFloat("cthr", s.crack_threshold);
   p.putFloat("cbol", s.crack_band_over_low);
   p.putInt("zcoff", s.zc_offset_us);

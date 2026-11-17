@@ -37,6 +37,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_camera.h>
+#include <esp_system.h>
 #include <freertos/semphr.h>
 
 #include "cam_link.h"
@@ -582,8 +583,26 @@ void startTunerServer() {
 
 }  // namespace
 
+static const char* resetReasonName(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON: return "POWERON";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_PANIC: return "PANIC";
+    case ESP_RST_INT_WDT: return "INT_WDT";
+    case ESP_RST_TASK_WDT: return "TASK_WDT";
+    case ESP_RST_WDT: return "WDT";
+    case ESP_RST_SW: return "SW";
+    case ESP_RST_EXT: return "EXT";
+    default: return "OUTRO";
+  }
+}
+
 void setup() {
   Serial.begin(115200);
+  // O controlador guarda esta linha e mostra no STATUS: BROWNOUT indica queda da
+  // alimentação de 5 V (ex.: partida do soprador), não problema de configuração.
+  const esp_reset_reason_t rr = esp_reset_reason();
+  Serial.printf("# cam boot reset=%s (%d)\n", resetReasonName(rr), static_cast<int>(rr));
   g_cam_mutex = xSemaphoreCreateMutex();
   loadConfig();
 

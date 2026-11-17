@@ -19,6 +19,8 @@ LOG_COLUMNS = [
     # Diagnóstico da câmera (última linha $CAM): quadros válidos e capturados na janela de
     # 1 s (cam_n = 0: frame_nok, cor repetida), fração de pixels úteis e idade da linha (UART).
     "cam_n", "cam_ntot", "cam_vf", "cam_link_ms",
+    # Acumulados desde o boot do controlador: linhas $CAM corrompidas e reinícios da câmera.
+    "cam_bad", "cam_rst",
 ]
 ROAST_STATES = ("DRYING", "MAILLARD", "DEVELOPMENT")
 

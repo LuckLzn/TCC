@@ -10,6 +10,10 @@ struct Settings {
   // Os testes nativos ainda usam o modelo de referência K=2,6 / tau=90 / theta=8.
   roaster::PidGains gains{1.6913f, 0.02621f, 0.0f};
   roaster::FopdtModel model{2.8927f, 78.93f, 5.13f, 24.0f};  // K = 0 desliga o feedforward
+  // Ganho estático da câmara VAZIA (pré-aquecimento), usado no feedforward só na PREHEAT.
+  // Torra de 16/11/2026: 68 % seguravam 155 °C com soprador 85 % -> K ≈ 1,92 °C/%, contra
+  // 2,89 com grãos. Reaprendido a cada CHARGE (média com o valor anterior); SAVE grava.
+  float preheat_k = 1.92f;
   float crack_threshold = 1.8f;
   float crack_band_over_low = 1.5f;
   int32_t zc_offset_us = 0;

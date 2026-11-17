@@ -60,6 +60,7 @@ def to_log_rows(profile: dict, res, t0_ms: int = 100000) -> list[dict]:
             "roast_s": t, "dev_s": dev, "dtr": round(dev / t, 4) if t > 0 else 0.0,
             "fc_s": res.fc_time if res.fc_time is not None and t >= res.fc_time else -1,
             "fault": "NONE",
+            "cam_n": 5, "cam_ntot": 6, "cam_vf": 0.9, "cam_link_ms": 200, "cam_bad": 0, "cam_rst": 0,
         })
         prev = t
     return rows

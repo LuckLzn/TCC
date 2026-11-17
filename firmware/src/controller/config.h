@@ -56,7 +56,9 @@ constexpr uint32_t kAudioBlock = 512;  // ~5,9 ms por bloco a ~87 kHz (n da FFT 
 // Câmera: cam_ok = 0 só se não chegar leitura válida por este tempo (câmera parada,
 // UART caída ou ROI sem pixels úteis de forma persistente). Janelas isoladas sem
 // quadro válido (n_ok = 0) mantêm a última cor e só pausam o critério de cor da FSM.
-constexpr uint32_t kCamStaleMs = 3000;
+// 5 s: na torra de 16/11/2026, com o soprador ligado, faltaram linhas por 3-4 s em 15
+// ocasiões (interferência elétrica); com 3 s cada uma virava cam_ok = 0.
+constexpr uint32_t kCamStaleMs = 5000;
 constexpr float kCamMinValidFrac = 0.2f;
 
 // Tarefas FreeRTOS (RNF-04): Core 1 = controle, Core 0 = DSP

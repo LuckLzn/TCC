@@ -31,6 +31,9 @@ class Pid {
 
   // Zera integral/derivada. pv: medição atual (evita pico de derivada no 1º passo).
   void reset(float pv);
+  // Retoma o controle após um intervalo sem update() (ex.: potência mantida até o
+  // turning point): preserva a integral e só ressincroniza a medição da derivada.
+  void resume(float pv);
 
   // Executa um passo. ff: feedforward em % (0 se não usado). Retorna u(k) saturado.
   float update(float sp, float pv, float ff = 0.0f);

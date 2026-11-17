@@ -61,6 +61,21 @@ void test_derivative_on_measurement_has_no_setpoint_kick() {
   TEST_ASSERT_FLOAT_WITHIN(1e-4f, -10.0f, pid2.update(100.0f, 102.0f));
 }
 
+// resume(): retoma após o Hold sem perder a integral e sem pico de derivada.
+void test_resume_keeps_integral_and_resyncs_derivative() {
+  PidConfig c;
+  c.gains = {0.0f, 0.5f, 10.0f};
+  Pid pid(c);
+  pid.reset(100.0f);
+  pid.update(110.0f, 100.0f);  // integral = 5
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 5.0f, pid.integral());
+  pid.resume(130.0f);  // medição andou 30 °C enquanto o PID estava parado
+  const float u = pid.update(130.0f, 130.0f);  // erro zero, medição sem variação
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 5.0f, pid.integral());
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.0f, pid.lastD());
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 5.0f, u);
+}
+
 void test_feedforward_is_added() {
   Pid pid(cfg(1.0f, 0.0f, 0.0f));
   pid.reset(100.0f);
@@ -85,6 +100,7 @@ int main(int, char**) {
   RUN_TEST(test_integral_accumulates_ki_ts_e);
   RUN_TEST(test_anti_windup_stops_integration_when_saturated);
   RUN_TEST(test_derivative_on_measurement_has_no_setpoint_kick);
+  RUN_TEST(test_resume_keeps_integral_and_resyncs_derivative);
   RUN_TEST(test_feedforward_is_added);
   RUN_TEST(test_fopdt_feedforward);
   return UNITY_END();

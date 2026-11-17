@@ -85,6 +85,11 @@ def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = No
         out["cam_no_capture_s"] = int((roast["cam_ntot"] == 0).sum())  # nem um quadro capturado
         out["cam_link_gap_s"] = int((roast["cam_link_ms"] > 1500).sum()
                                     + (roast["cam_link_ms"] < 0).sum())
+    if "cam_rst" in df.columns and len(roast):
+        # Contadores acumulados: o que aconteceu durante a torra é a diferença.
+        rst, bad = roast["cam_rst"].fillna(0), roast["cam_bad"].fillna(0)
+        out["cam_resets"] = int(rst.max() - rst.min())
+        out["cam_bad_lines"] = int(bad.max() - bad.min())
     faults = sorted(set(df["fault"]) - {"NONE", ""})
     out["faults"] = faults
     return out
