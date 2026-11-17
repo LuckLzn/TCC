@@ -91,7 +91,7 @@ stateDiagram-v2
   IDLE --> PREHEAT: START
   PREHEAT --> DRYING: CHARGE (grãos na câmara)
   DRYING --> MAILLARD: BT ≥ dry_end (160 °C)
-  MAILLARD --> DEVELOPMENT: armado (BT ≥ 190 °C, latch) e ≥ 2 estalos em 20 s
+  MAILLARD --> DEVELOPMENT: armado (BT ≥ 185 °C, latch) e ≥ 2 estalos em 20 s
   MAILLARD --> DEVELOPMENT: fallback (BT ≥ 212 °C ou fim da curva)
   DEVELOPMENT --> COOLING: DTR alvo / cor alvo (L* ou matiz) / BT máx / DROP
   COOLING --> DONE: BT < 50 °C
@@ -112,7 +112,7 @@ stateDiagram-v2
 - `START` só é aceito em `IDLE`/`DONE`; no meio da torra ele é ignorado (não troca o perfil nem
   zera o RoR). Perfil desconhecido é recusado com aviso na serial.
 - O arme do detector acústico é **travado** (latch) na `MAILLARD`: oscilações de ±1 °C em torno de
-  190 °C não zeram a contagem. Estalos recebidos antes do arme são descartados.
+  185 °C não zeram a contagem. Estalos recebidos antes do arme são descartados.
 
 ### Carga e turning point na curva do perfil
 
@@ -148,7 +148,7 @@ malha em relação ao produto (seção 2.5.2).
 Avaliados a cada segundo, nesta ordem de prioridade:
 
 1. `DROP` manual;
-2. **DTR** atingido;
+2. **DTR** teto atingido (`dtr_target`; nos perfis atuais é limite de segurança, o corte normal é pela cor);
 3. **cor**: com `drop_l_star > 0` só o L\* conta (corta com L\* ≤ alvo); o matiz
    (`drop_hue_deg`) só é usado se o L\* estiver desativado. A cor precisa ficar no alvo por
    `drop_color_hold_s` (5 s) acumulados; fora do alvo o acumulado zera (`drop_color_decay = 0`) ou
@@ -158,16 +158,16 @@ Avaliados a cada segundo, nesta ordem de prioridade:
 
 ### Perfis atuais (`profiles/*.json`)
 
-Baseados em Debona (2021): mesmo ponto final (~210 °C) com tempos totais de 6 min 30 s, 8 min e
-10 min. A curva vai até o FC esperado e segue com a mesma inclinação por 30 a 45 s de margem; o
+Curvas baseadas em Debona (2021), tempos totais de projeto de 6 min 30 s, 8 min e 10 min; o fim
+de cada torra é dado pela cor alvo (abaixo), não por um ponto final comum. A curva vai até o FC esperado e segue com a mesma inclinação por 30 a 45 s de margem; o
 fim da curva é o fallback por tempo. O FC esperado sai do balanço
 `T_FC = 210 − RoR_dev · t_dev`, com `t_dev = DTR · t_total`.
 
 | Perfil | Curva (carga → vale → FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
 |---|---|---|---|---|---|---|---|---|
-| HTST | 180 → 127 °C @ 60 s → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 11,5 °C/min | 0,15 | 188 / 202 °C | L\* ≤ 25 | 215 °C |
-| MTMT | 155 → 110 °C @ 75 s → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | 0,18 | 190 / 203 °C | L\* ≤ 25 | 218 °C |
-| LTLT | 140 → 105 °C @ 85 s → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | 0,22 | 190 / 205 °C | L\* ≤ 25 | 222 °C |
+| HTST | 180 → 127 °C @ 60 s → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 6 °C/min | teto 0,20 | 185 / 202 °C | L\* ≤ 28 (clara) | 215 °C |
+| MTMT | 155 → 110 °C @ 75 s → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | teto 0,22 | 185 / 203 °C | L\* ≤ 25 (média) | 218 °C |
+| LTLT | 140 → 105 °C @ 85 s → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | teto 0,36 | 185 / 205 °C | L\* ≤ 22 (escura) | 222 °C |
 
 RoR da curva após o vale (°C/min): HTST 19 → 23 → 16 → 13 → 11,5; MTMT 16 → 21 → 19 → 15 → 12;
 LTLT 14 → 19 → 17 → 14 → 10. A profundidade do vale escala com (carga − ambiente): ~29 % da
@@ -176,14 +176,18 @@ bancada com `tp_time_s`.
 
 Comuns: soprador 100 % no resfriamento. Fim da secagem: 155 / 158 / 160 °C.
 
-**Corte por cor calibrado em L\* = 25.** Na torra de 16/11/2026 o alvo provisório de 52,5 já
-estava atingido na DEVELOPMENT e o corte saiu no primeiro instante permitido (DTR = 10 %). Por
-isso o corte por cor ficou desligado até a calibração: na torra MTMT de 17/11/2026 (19:16),
-cortada por DTR 18 %, o L\* médio dos últimos segundos antes do DROP foi 25,0 (`final_L`). O
-mesmo alvo vale para os três perfis (a literatura compara HTST e LTLT no mesmo grau de torra:
-Baggenstoss et al., 2008; Schenker et al., 2000), e a torra termina no que vier primeiro entre o
-DTR alvo e a cor. O valor só vale com a exposição, o ganho, o LED e a ROI da câmera fixos; se
-mudarem, recalibre (procedimentos, Fase 4).
+**Cor alvo por perfil: clara, média e escura.** O L\* final acompanha a BT final, não o DTR:
+nas torras MTMT e LTLT de 17/11/2026 o L\* caiu ≈ 0,5 por °C nos dois perfis, e a LTLT cortada por
+DTR 22 % (207,75 °C) saiu com L\* 25,3, a mesma cor da MTMT (25,0 com DTR 18 %). Com o DTR como
+critério principal os três perfis sairiam com a mesma cor. Por isso a **cor é o critério de corte**
+e o `dtr_target` virou **teto** de segurança: HTST L\* ≤ 28 (clara, ≈ 203–205 °C), MTMT L\* ≤ 25
+(média, ≈ 210 °C, calibrado na MTMT de 17/11/2026) e LTLT L\* ≤ 22 (escura, ≈ 214–216 °C), com
+tetos de DTR 20 / 22 / 36 %. A cor só é aceita com DTR ≥ 10 %; para a cor clara chegar depois
+disso o HTST desacelera para 6 °C/min após o FC. Os alvos ficam 3 L\* um do outro, bem acima da
+variação do L\* do grão verde entre lotes (≈ 1). São valores da câmera (não Agtron), válidos só
+com exposição, ganho, LED e ROI fixos; HTST e LTLT foram projetados pela relação L\*–BT e devem ser
+conferidos nas torras de ensaio. Se a câmera falhar, a torra termina pelo teto de DTR (mais
+escura que o alvo) ou pela BT máxima.
 
 ## Segurança (RNF-03)
 
@@ -212,9 +216,11 @@ zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
 - Piso de ruído: média dos primeiros quadros (≥ 1,5 s) e depois média móvel exponencial
   (`noise_alpha` = 0,05 por quadro); com energia alta contínua ele adapta 20× mais devagar.
 - O detector só roda em `DRYING`/`MAILLARD`/`DEVELOPMENT` e é reiniciado a cada torra. A FSM só
-  aceita estalos depois do arme (BT ≥ 190 °C) e exige ≥ 2 em 20 s (`FsmConfig`). Valores ajustados
-  pela torra de 15/11/2026: no início do FC de um lote de 30 g os estalos vêm espaçados de 5 a 17 s, e
-  o arme 5 °C mais baixo absorve o desvio de posicionamento do termopar. Com só 2 estalos, um falso
+  aceita estalos depois do arme (BT ≥ 185 °C nos três perfis) e exige ≥ 2 em 20 s (`FsmConfig`).
+  Valores ajustados pela torra de 15/11/2026: no início do FC de um lote de 30 g os estalos vêm
+  espaçados de 5 a 17 s. O arme desceu de 190 para 185 °C depois da LTLT de 17/11/2026, que perdeu
+  um estalo a 189,75 °C (snr 10,1), 2 s antes do arme; nos logs de 16 e 17/11 o snr entre 185 e
+  190 °C só passou do limiar em sequências de estalos reais. Com só 2 estalos, um falso
   positivo pesa mais: o `threshold` do detector precisa manter `pops = 0` antes do arme.
 - Parâmetros em campo: `CRACK;<threshold>;<band_over_low>` e `SAVE`. Mudar o `CRACK` durante a
   torra reinicia o piso de ruído (≈ 1,5 s sem detecção).

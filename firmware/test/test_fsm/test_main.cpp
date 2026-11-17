@@ -63,13 +63,13 @@ void test_full_roast_with_acoustic_first_crack() {
 
   // Estalos abaixo da temperatura de armar são ignorados (falso positivo).
   h.in.pops_in_window = 5;
-  h.in.bt_c = 185.0f;
+  h.in.bt_c = 182.0f;
   o = h.tick();
   TEST_ASSERT_TRUE(o.state == State::Maillard);
   TEST_ASSERT_FALSE(o.crack_armed);
 
   // Avança até t_roast = 380 s (antes do fim da curva) e sobe a BT acima de
-  // fc_arm_temp_c (190 °C): FC homologado.
+  // fc_arm_temp_c (185 °C): FC homologado.
   while (h.t - t_charge < 380.0f) {
     h.in.pops_in_window = 0;
     h.tick();

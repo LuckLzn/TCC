@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from roast_common import LOG_COLUMNS, Fopdt, Gains, simulate_roast, tune
+from roast_common import LOG_COLUMNS, Fopdt, Gains, bean_l_star, simulate_roast, tune
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -56,8 +56,8 @@ def to_log_rows(profile: dict, res, t0_ms: int = 100000) -> list[dict]:
             "t_ms": t0_ms + int(t * 1000), "state": "COOLING" if event == "DROP" else state,
             "bt": round(bt, 2), "sp": round(sp, 2), "ror": round(ror, 2), "heater": round(u, 1),
             "fan": profile["fan_roast_pct"], "hue": round(hue, 2), "sat": 0.5, "val": 0.4,
-            "L": round(20 + hue * 0.5, 2), "a": 8.0, "b": 15.0, "cam_ok": 1, "pops": 0, "armed": 0,
-            "snr": 1.0, "event": event, "drop": "DTR" if event == "DROP" else "",
+            "L": round(min(bean_l_star(bt), 55.0), 2), "a": 8.0, "b": 15.0, "cam_ok": 1, "pops": 0, "armed": 0,
+            "snr": 1.0, "event": event, "drop": res.drop_reason if event == "DROP" else "",
             "roast_s": t, "dev_s": dev, "dtr": round(dev / t, 4) if t > 0 else 0.0,
             "fc_s": res.fc_time if res.fc_time is not None and t >= res.fc_time else -1,
             "fault": "NONE",
@@ -98,7 +98,8 @@ def main(argv: list[str] | None = None) -> int:
         w.writeheader()
         w.writerows(rows)
 
-    print(f"perfil {profile['name']}: FC em {res.fc_time:.0f} s, DROP em {res.drop_time:.0f} s, DTR = {res.dtr:.3f}")
+    print(f"perfil {profile['name']}: FC em {res.fc_time:.0f} s, DROP em {res.drop_time:.0f} s "
+          f"({res.drop_reason}, BT {res.bt[-1]:.1f} °C, L* {bean_l_star(res.bt[-1]):.1f}), DTR = {res.dtr:.3f}")
     print(f"IAE = {res.iae:.0f} °C·s   |e| médio = {res.mean_abs_err:.2f} °C   |e| máx = {res.max_abs_err:.2f} °C")
     print(f"CSV salvo em {out}")
     if args.plot:

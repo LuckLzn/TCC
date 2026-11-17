@@ -74,6 +74,7 @@ def test_simulated_roast_meets_rnf01_with_simc_and_feedforward():
 
     prof = json.loads((Path(__file__).resolve().parents[2] / "profiles" / "mtmt.json").read_text())
     m = Fopdt(2.6, 90.0, 8.0)
+    prof = {**prof, "drop_l_star": 0}  # só o DTR: o corte por cor é testado em test_analysis
     r = simulate_roast(prof, m, m, tune(m, "simc"))
     assert r.mean_abs_err <= 1.5
     assert r.dtr == pytest.approx(prof["dtr_target"], abs=0.01)

@@ -48,6 +48,7 @@ struct RunResult {
   float bt_min = 1e9f;       // vale da BT após a carga (turning point)
   float t_bt_min = 0.0f;
   float sp_jump_max = 0.0f;  // maior variação do SP entre dois ciclos da torra
+  DropReason drop = DropReason::None;
 };
 
 // Carga: a BT parte do ar quente e cai pelo calor absorvido pelos grãos (bean_sink,
@@ -95,6 +96,7 @@ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau
 
     const FsmOutputs o = fsm.step(in);
     if (o.event != RoastEvent::None) r.events++;
+    if (o.event == RoastEvent::Drop) r.drop = o.drop_reason;
     if (o.event == RoastEvent::Charge) {
       r.u_charge = u;
       if (bean_sink <= 0.0f) plant.temp = 80.0f;  // grãos frios derrubam a leitura
@@ -168,7 +170,14 @@ static void checkNominal(const Profile& p) {
   TEST_ASSERT_TRUE(r.fc_acoustic);
   TEST_ASSERT_EQUAL(6, r.events);  // START, CHARGE, DRY_END, FC, DROP, COOL_END
   TEST_ASSERT_TRUE(r.mean_abs_err <= 1.5f);  // RNF-01
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, p.dtr_target, r.dtr);
+  // Sem câmera na simulação o corte por cor não atua: termina no teto de DTR ou, se a BT
+  // chegar antes ao limite do perfil (LTLT com FC sintético a 200 °C), pela BT máxima.
+  if (r.drop == DropReason::Dtr) {
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, p.dtr_target, r.dtr);
+  } else {
+    TEST_ASSERT_TRUE(r.drop == DropReason::MaxTemp);
+    TEST_ASSERT_TRUE(r.dtr < p.dtr_target);
+  }
 }
 
 void test_htst_nominal() { checkNominal(profile_htst()); }

@@ -204,12 +204,22 @@ class SimResult:
     max_abs_err: float
     dtr: float
     u_tv: float  # variação total da potência (esforço/"nervosismo" do atuador) [%]
+    drop_reason: str = "DTR"  # DTR (teto), COLOR ou MAX_TEMP
+
+
+def bean_l_star(bt: float) -> float:
+    """L* da câmera em função da BT no desenvolvimento: ≈ −0,5 L* por °C, L* 25 a ~209 °C.
+
+    Ajuste das torras MTMT e LTLT de 17/11/2026 (−0,50 e −0,53 L*/°C; L* 25 a 209,8 e 208,5 °C).
+    """
+    return 25.0 - 0.5 * (bt - 209.0)
 
 
 def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
                    fc_temp: float = 200.0, charge_temp: float | None = None, settle_s: float = 60.0,
                    use_ff: bool = True, t_max: float = 1800.0, noise_c: float = 0.25,
-                   seed: int = 1, bean_sink: float = 90.0, charge_tau_s: float = 20.0) -> SimResult:
+                   seed: int = 1, bean_sink: float = 90.0, charge_tau_s: float = 20.0,
+                   l_noise: float = 0.4, color_samples: int = 5, color_min_dtr: float = 0.10) -> SimResult:
     """Simula do CHARGE até o DROP. O FC é marcado quando a BT cruza fc_temp.
 
     Espelha o firmware: a leitura parte da temperatura de carga (padrão: charge_temp_c
@@ -217,6 +227,8 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
     torras de 16 e 17/11/2026); o SP parte da BT e converge para a curva com
     charge_tau_s; o feedforward usa a inclinação da curva.
     A medição imita o MAX6675: ruído gaussiano (noise_c) e quantização de 0,25 °C.
+    Corte como no firmware: DTR alvo (teto), depois cor (L* de bean_l_star com ruído
+    l_noise, color_samples leituras seguidas no alvo e DTR >= color_min_dtr), depois BT máx.
     """
     rng = np.random.default_rng(seed)
     if charge_temp is None:
@@ -229,8 +241,11 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
     dev_ror = profile["dev_ror_c_per_min"] / 60.0
     dtr_target = profile["dtr_target"]
     max_bt = profile["drop_max_bt_c"]
+    l_target = profile.get("drop_l_star", 0.0)
     t_fc = bt_fc = None
     drop = None
+    drop_reason = "DTR"
+    color_hits = 0
     rows = []
     t = 0.0
     while t < t_max:
@@ -246,8 +261,15 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
         else:
             sp = min(bt_fc + dev_ror * (t - t_fc), max_bt)
             slope = dev_ror if sp < max_bt else 0.0
-            if t - t_fc >= dtr_target * t_fc / (1 - dtr_target) or bt >= max_bt:
-                drop = t
+            dtr_now = (t - t_fc) / t
+            l_star = bean_l_star(bt) + (rng.normal(0.0, l_noise) if l_noise > 0 else 0.0)
+            color_hits = color_hits + 1 if l_target > 0 and l_star <= l_target else 0
+            if t - t_fc >= dtr_target * t_fc / (1 - dtr_target):
+                drop, drop_reason = t, "DTR"
+            elif color_hits >= color_samples and dtr_now >= color_min_dtr:
+                drop, drop_reason = t, "COLOR"
+            elif bt >= max_bt:
+                drop, drop_reason = t, "MAX_TEMP"
         ff = feedforward(model, sp, slope) if use_ff else 0.0
         u = pid.update(sp, bt, ff)
         rows.append((t, bt, sp, u))
@@ -261,7 +283,7 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
     err = np.abs(sp[mask] - bt[mask])
     dtr = (drop - t_fc) / drop if drop and t_fc is not None else 0.0
     return SimResult(tt, bt, sp, u, t_fc, drop, float(err.sum()), float(err.mean()),
-                     float(err.max()), dtr, float(np.abs(np.diff(u)).sum()))
+                     float(err.max()), dtr, float(np.abs(np.diff(u)).sum()), drop_reason)
 
 
 # ---------------------------------------------------------------------------

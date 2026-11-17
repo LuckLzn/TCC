@@ -24,7 +24,7 @@ struct Profile {
   float fc_arm_temp_c = 190.0f;    // arma o detector acústico (trava até sair da MAILLARD)
   float fc_fallback_temp_c = 212.0f;  // FC marcado por temperatura se não houver detecção
   float dev_ror_c_per_min = 6.0f;  // RoR alvo após o FC (SP re-ancorado na BT do FC)
-  float dtr_target = 0.20f;        // razão de desenvolvimento alvo (0..1)
+  float dtr_target = 0.20f;        // razão de desenvolvimento alvo (0..1); com corte por cor é o teto
   // Corte por cor na DEVELOPMENT, com prioridade exclusiva: se drop_l_star > 0 só o
   // L* é avaliado; drop_hue_deg é usado apenas quando o L* está desativado (o matiz
   // sobe levemente após o FC e não serve como critério de descarga).

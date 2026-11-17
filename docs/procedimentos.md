@@ -97,7 +97,7 @@ se houver oscilação (reduzir Kp) ou atraso persistente (aumentar Ki, conferir 
 ### Acústica (first crack)
 1. Faça uma torra acompanhada pelo operador (`START;MTMT`) e observe as colunas `snr` e `pops`.
 2. Durante o FC real, `snr` (pico do último segundo) deve passar com folga do `threshold` em uso.
-   Antes do arme (190 °C), só com o soprador, `snr` deve ficar abaixo dele. Como bastam 2 estalos
+   Antes do arme (185 °C), só com o soprador, `snr` deve ficar abaixo dele. Como bastam 2 estalos
    em 20 s para homologar o FC, qualquer `pops > 0` antes do arme é sinal de limiar baixo demais.
 3. Ajuste com `CRACK;<threshold>;<band_over_low>` e `SAVE`:
    - falsos positivos (pops sem estalo) → aumente `threshold`;
@@ -130,7 +130,7 @@ Antes da bateria oficial:
 
 1. **Uma torra de ensaio por perfil** com a massa oficial e o firmware que será usado. Conferir no
    `analyze_roast.py`: turning point perto do previsto (HTST 127 °C/60 s, MTMT 110 °C/75 s,
-   LTLT 105 °C/85 s), FC acústico, corte por `DTR` ou `COLOR` e erro médio ≤ 1,5 °C (RNF-01).
+   LTLT 105 °C/85 s), FC acústico, corte por `COLOR` e erro médio ≤ 1,5 °C (RNF-01).
 2. **Congelar a configuração**: depois dos ensaios, `SAVE` (grava o `K pre-aquec.` aprendido) e
    anotar o commit do firmware e dos perfis (`git rev-parse --short HEAD`). Nada de ajustar
    ganhos, perfis ou câmera no meio da bateria.
@@ -152,16 +152,18 @@ bancada (MTMT, 17/11/2026): IAE secagem 528, pirólise 90, torra 618 °C·s, MIA
 médio após 60 s 0,90 °C; quase todo o IAE da secagem vem da descida da carga, limitada pela
 câmara (≈ 0,9 °C/s com a resistência a 7–10 %).
 
-Corte por cor: os três perfis cortam ao atingir **L\* ≤ 25** (o L\* do MTMT no corte por DTR 18 %
-em 17/11/2026), o que vier primeiro entre o DTR alvo e a cor. A cor só é aceita na DEVELOPMENT,
-com DTR ≥ 10 %, 5 s acumulados no alvo e 3 leituras novas seguidas. Reaplicando essa lógica ao
-log de 17/11, o corte sai ~8–12 s depois de a tendência do L\* cruzar o alvo (≈ 0,6–0,9 L\*; o
-L\* cai 0,074/s no desenvolvimento, ruído σ = 0,4). No MTMT o DTR e a cor coincidem, então o
-motivo do corte pode alternar entre `DTR` e `COLOR`; no HTST (DTR 15 %) espera-se `DTR` com cor
-mais clara e no LTLT (DTR 22 %) `COLOR`. A coluna `drop` e o `Corte por cor [%]` do
-`batch_stats.py` registram isso. O `L* do grão verde` (mediana de 15 a 45 s após a carga) é o
-controle da câmera: deve variar pouco entre os lotes (σ ≲ 1); se não variar pouco, o L\* absoluto
-não é comparável.
+Corte por cor: cada perfil termina na sua cor alvo, HTST clara (L\* ≤ 28), MTMT média (L\* ≤ 25) e
+LTLT escura (L\* ≤ 22); o DTR do perfil é só teto (20 / 22 / 36 %). A cor só é aceita na
+DEVELOPMENT, com DTR ≥ 10 %, 5 s acumulados no alvo e 3 leituras novas seguidas; o corte sai
+~8–12 s depois de a tendência do L\* cruzar o alvo (≈ 0,5–1 L\* além dele). Projeção do simulador
+(`simulate.py`, L\* = 25 − 0,5·(BT − 209) das torras de 17/11/2026): HTST corta aos ~377 s com DTR
+~12 % e BT ~204 °C; MTMT aos ~475 s, ~210 °C; LTLT aos ~650 s com DTR ~25 % e ~216 °C. Nas torras
+de ensaio de HTST e LTLT confira que o `drop` saiu `COLOR` e o `final_L` perto do alvo; se o HTST
+cortar sempre exatamente com DTR 10 %, a cor clara chega antes do mínimo e o alvo de 28 precisa
+baixar. Nos lotes, `drop = DTR` significa que a cor não foi atingida (câmera ou alvo): o
+`Corte por cor [%]` do `batch_stats.py` deve ficar em 100 %. O `L* do grão verde` (mediana de 15 a
+45 s após a carga) é o controle da câmera: deve variar pouco entre os lotes (σ ≲ 1); se não
+variar pouco, o L\* absoluto não é comparável.
 
 Para cada lote:
 
@@ -212,5 +214,5 @@ Para experimentar o fluxo antes de ter dados reais:
 | Leitura da câmera falha só com o soprador ligado | interferência do motor: veja `cam_bad` (UART) e `cam_rst` + `# cam boot reset=BROWNOUT` no `STATUS` (alimentação). Alimente a ESP32-CAM por regulador 5 V próprio com 470-1000 µF + 100 nF junto ao pino, GND em estrela, cabo da UART trançado com GND e curto, e capacitor de 100 nF + diodo nos terminais do motor do soprador |
 | Torra corta por `COLOR` logo com DTR = 10 % | L\* da câmera deslocado em relação à calibração (exposição, LED ou ROI mudaram; compare o `l_verde` com o da torra de calibração) ou alvo claro demais: fixe a exposição e recalibre `drop_l_star` com o `final_L` de uma torra MTMT cortada por DTR |
 | `fs_medida` muito diferente de ~86 800 Hz | peculiaridade do I2S-ADC; anote e confira `kAudioFs` |
-| Muitos `pops` antes de 190 °C, ou FC homologado cedo demais | limiar baixo ou ganho do microfone alto demais |
+| Muitos `pops` antes de 185 °C, ou FC homologado cedo demais | limiar baixo ou ganho do microfone alto demais |
 | Perfil editado sem efeito | faltou `python tools/gen_profiles.py` e regravar o controlador |

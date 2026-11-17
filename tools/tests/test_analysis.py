@@ -126,3 +126,16 @@ def test_profile_validation_rejects_bad_input():
     bad["points"][-1][1] = 260
     with pytest.raises(ValueError):
         gen_profiles.validate(bad)
+
+
+def test_color_targets_light_medium_dark_and_cut_by_color():
+    """HTST clara, MTMT média, LTLT escura: alvos distintos e a cor corta antes do teto de DTR."""
+    from roast_common import Fopdt, simulate_roast, tune
+    prof = {n: json.loads((ROOT / "profiles" / f"{n}.json").read_text(encoding="utf-8"))
+            for n in ("htst", "mtmt", "ltlt")}
+    assert prof["htst"]["drop_l_star"] > prof["mtmt"]["drop_l_star"] > prof["ltlt"]["drop_l_star"] > 0
+    m = Fopdt(2.8927, 78.93, 5.13)
+    for p in prof.values():
+        r = simulate_roast(p, m, m, tune(m, "simc"), fc_temp=199.0)
+        assert r.drop_reason == "COLOR", p["name"]
+        assert 0.10 <= r.dtr < p["dtr_target"], p["name"]
