@@ -80,3 +80,14 @@ def test_simulated_roast_meets_rnf01_with_simc_and_feedforward():
     assert r.dtr == pytest.approx(prof["dtr_target"], abs=0.01)
     r_noff = simulate_roast(prof, m, m, tune(m, "simc"), use_ff=False)
     assert r_noff.iae > r.iae  # o feedforward melhora o rastreamento da rampa
+
+
+def test_pid_integral_band_matches_firmware():
+    pid = Pid(Gains(0.0, 0.5), i_band=8.0)
+    pid.reset(0.0)
+    pid.update(20.0, 0.0)          # fora da banda: congela
+    assert pid.i == 0.0
+    pid.update(8.0, 0.0)           # na borda: integra
+    assert pid.i == pytest.approx(4.0)
+    pid.update(30.0, 0.0)          # fora: mantém
+    assert pid.i == pytest.approx(4.0)

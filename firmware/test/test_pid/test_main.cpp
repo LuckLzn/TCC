@@ -78,6 +78,22 @@ void test_fopdt_feedforward() {
   TEST_ASSERT_EQUAL_FLOAT(0.0f, fopdtFeedforward(m, 125.0f, 0.1f));
 }
 
+void test_integral_band_freezes_integral_far_from_setpoint() {
+  Pid pid(cfg(0.0f, 0.5f, 0.0f));
+  pid.reset(0.0f);
+  pid.setIntegralBand(8.0f);
+  pid.update(20.0f, 0.0f);  // |e| = 20 > 8: congela
+  pid.update(-20.0f, 0.0f);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.0f, pid.integral());
+  pid.update(8.0f, 0.0f);   // |e| = 8: integra (I = 4)
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 4.0f, pid.integral());
+  pid.update(30.0f, 0.0f);  // fora da banda: mantém, não zera
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 4.0f, pid.integral());
+  pid.setIntegralBand(0.0f);  // sem banda: volta a integrar sempre
+  pid.update(30.0f, 0.0f);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4f, 19.0f, pid.integral());
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_proportional_only);
@@ -87,5 +103,6 @@ int main(int, char**) {
   RUN_TEST(test_derivative_on_measurement_has_no_setpoint_kick);
   RUN_TEST(test_feedforward_is_added);
   RUN_TEST(test_fopdt_feedforward);
+  RUN_TEST(test_integral_band_freezes_integral_far_from_setpoint);
   return UNITY_END();
 }

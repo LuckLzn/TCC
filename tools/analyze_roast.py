@@ -100,6 +100,28 @@ def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = No
                         & (before_drop["t"] <= t_charge + 45.0)]
     out["l_verde"] = float(green["L"].median()) if len(green) else None
 
+    # Pré-aquecimento (último trecho PREHEAT antes da carga): overshoot e potência no fim.
+    # Com a câmara vazia, (BT − 24 °C)/potência é o ganho K da câmara, que cai quando a vazão
+    # de ar sobe; nas LTLT de 17/11/2026 ele acompanhou a cor (menos potência = grão mais
+    # claro na mesma BT). Serve de controle do soprador entre os lotes.
+    pre = df[(df["t"] < t_charge) & (df["state"] == "PREHEAT")]
+    if len(pre):
+        starts = df[(df["t"] < t_charge) & (df["event"] == "START")]["t"]
+        if len(starts):
+            pre = pre[pre["t"] >= starts.iloc[-1]]
+        fim = pre[pre["t"] >= t_charge - 20.0]
+        out["preaq_overshoot_c"] = float((pre["bt"] - pre["sp"]).max())
+        out["u_preaq_pct"] = float(fim["heater"].mean()) if len(fim) else None
+        if len(fim) and fim["heater"].mean() > 1.0:
+            out["k_vazio"] = float((fim["bt"].mean() - 24.0) / fim["heater"].mean())
+
+    # Potência média na Maillard (DRY_END -> FC): com a BT seguindo a mesma curva, mais
+    # potência = mais calor indo para o grão. Nas três LTLT de 17/11/2026 ela acompanhou a cor
+    # na mesma BT (54 % -> L* 28 a 208 °C; 58 % -> L* 22).
+    if t_dry is not None and t_fc_abs is not None:
+        mai = df[(df["t"] >= t_dry) & (df["t"] < t_fc_abs)]
+        out["u_maillard_pct"] = float(mai["heater"].mean()) if len(mai) else None
+
     if mass_in and mass_out:
         out["mass_loss_pct"] = 100.0 * (mass_in - mass_out) / mass_in
     if fc_manual_s is not None and out["fc_time_s"] is not None:

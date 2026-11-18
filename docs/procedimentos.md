@@ -131,7 +131,8 @@ Antes da bateria oficial:
 1. **Uma torra de ensaio por perfil** com a massa oficial e o firmware que será usado. Conferir no
    `analyze_roast.py`: turning point perto do previsto (HTST 127 °C/60 s, MTMT 110 °C/75 s,
    LTLT 105 °C/85 s), FC acústico, corte por `COLOR` e erro médio ≤ 1,5 °C (RNF-01).
-2. **Congelar a configuração**: depois dos ensaios, `SAVE` (grava o `K pre-aquec.` aprendido) e
+2. **Congelar a configuração**: depois dos ensaios, `SAVE` (grava os três `K pre-aquec. H/M/L`
+   aprendidos; o do HTST só sai do valor estimado depois do primeiro CHARGE de HTST) e
    anotar o commit do firmware e dos perfis (`git rev-parse --short HEAD`). Nada de ajustar
    ganhos, perfis ou câmera no meio da bateria.
 3. **Condições iguais em todo lote**: iniciar o `START` com a câmara abaixo de 40 °C; dar o
@@ -161,9 +162,15 @@ DEVELOPMENT, com DTR ≥ 10 %, 5 s acumulados no alvo e 3 leituras novas seguida
 de ensaio de HTST e LTLT confira que o `drop` saiu `COLOR` e o `final_L` perto do alvo; se o HTST
 cortar sempre exatamente com DTR 10 %, a cor clara chega antes do mínimo e o alvo de 28 precisa
 baixar. Nos lotes, `drop = DTR` significa que a cor não foi atingida (câmera ou alvo): o
-`Corte por cor [%]` do `batch_stats.py` deve ficar em 100 %. O `L* do grão verde` (mediana de 15 a
-45 s após a carga) é o controle da câmera: deve variar pouco entre os lotes (σ ≲ 1); se não
-variar pouco, o L\* absoluto não é comparável.
+`Corte por cor [%]` do `batch_stats.py` deve ficar em 100 % (ou `MAX_TEMP`, quando o grão não
+chega à cor antes da BT máxima, como na LTLT de 17/11/2026 20:31). Variáveis de controle por lote:
+- `L* do grão verde` (mediana de 15 a 45 s após a carga): controle da câmera. Deve variar pouco
+  entre os lotes (σ ≲ 1); se não variar, o L\* absoluto não é comparável.
+- `Potência média na Maillard` e `K da câmara vazia` (fim do pré-aquecimento): controle do
+  processo. Nas três LTLT de 17/11/2026, com a BT na mesma curva, o L\* a 208 °C foi 25, 28 e 22
+  e a potência na Maillard 54,2, 53,3 e 57,6 %: mais calor para o grão, cor mais escura na mesma
+  BT. O corte por cor compensa isso (a LTLT de 57,6 % cortou a 209 °C, a de 53,3 % chegou à BT
+  máxima), mas lotes fora da média devem ser anotados (película no coletor, soprador).
 
 Para cada lote:
 

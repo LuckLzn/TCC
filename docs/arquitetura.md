@@ -72,7 +72,17 @@ SP(t) ──►(+)─► PID (posicional, anti-windup por clamping, D na mediç�
 - No **pré-aquecimento** (câmara vazia) o ganho estático é outro: na torra de 16/11/2026, 68 %
   seguravam 155 °C (K ≈ 1,92 °C/%), contra K ≈ 2,9 com grãos. Com o K da torra, o feedforward
   previa 45 % e o integrador levou ~150 s para cobrir os 22 % restantes. O PREHEAT usa
-  `preheat_k`, reaprendido a cada CHARGE (média com o valor anterior) e gravado com `SAVE`.
+  `preheat_k` **por perfil** (HTST / MTMT / LTLT = 1,80 / 1,92 / 2,15 de fábrica): o K da câmara
+  vazia cai com a vazão de ar e com a temperatura, e cada perfil tem o seu soprador (90 / 85 /
+  80 %) e a sua carga (180 / 155 / 140 °C). Nas LTLT de 17/11/2026, 53–56 % seguravam ~141 °C
+  (K ≈ 2,1); com o 1,92 do MTMT o feedforward pedia 60 %. Cada K é reaprendido no CHARGE do seu
+  perfil (média com o valor anterior) e gravado com `SAVE` (chaves `pkH`, `pkM`, `pkL`). O do
+  HTST é estimado (1,92·85/90) até o primeiro CHARGE.
+- Ainda no PREHEAT o PID só integra com |SP − BT| ≤ 8 °C (`kPreheatIntegralBandC`). Na
+  aproximação do degrau, a integral somada enquanto a resistência saía dos 99 % com erro de
+  10–20 °C empurrava a BT 3–9 °C além do SP. Simulação com o FOPDT da câmara vazia ajustado aos
+  logs (LTLT: K 2,35, τ 122 s, θ 7,6 s): overshoot de +6,9 °C (+6,75 e +9,25 medidos) para
+  +2,1 °C com as duas mudanças. Da carga em diante não há banda, e o K da torra é o `model.k`.
 - A potência pedida é linear em potência. `phase_angle.cpp` inverte a eq. (6) para achar o ângulo
   de disparo; `ZCOFF;<µs>` compensa o atraso do detector de zero do módulo.
 - **Intertravamento do soprador** (`main.cpp`): com o soprador abaixo de `cfg::kMinSafeFanPct`

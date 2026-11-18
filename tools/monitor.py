@@ -1,6 +1,7 @@
 import colorsys
 import os
 import queue
+import re
 import threading
 import time
 import tkinter as tk
@@ -12,6 +13,22 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 
 BAUD = 115200
+
+# Um botão de início por perfil; a cor do botão lembra a cor alvo do perfil.
+PERFIS = [
+    ("HTST", "clara", "#c69c6d", "#181a1f"),
+    ("MTMT", "média", "#8b5a2b", "white"),
+    ("LTLT", "escura", "#4a2c17", "white"),
+]
+ESTADOS_LIVRES = ("IDLE", "DONE")  # o firmware só aceita START nesses estados
+
+_RE_STATUS = re.compile(r"estado=(\w+)\s+perfil=(\w+)")
+
+
+def parse_status(linha: str):
+    """Extrai (estado, perfil) da resposta do STATUS ("# estado=IDLE perfil=MTMT ...")."""
+    m = _RE_STATUS.search(linha)
+    return (m.group(1), m.group(2)) if m else None
 
 
 def hsv_para_hex(h_deg, s, v):
@@ -35,6 +52,9 @@ class SupervisorTorrador(tk.Tk):
         self.fila_rx = queue.Queue()
         self.arquivo_csv = None
         self.cabecalho_salvo = False
+        self.perfil_esp = None    # perfil selecionado no ESP (lido do STATUS)
+        self.estado_esp = None    # estado da FSM (linhas D ou STATUS)
+        self.btns_perfil = {}
 
         # Buffers do gráfico em tempo real
         self.t0_ms = None
@@ -88,6 +108,10 @@ class SupervisorTorrador(tk.Tk):
 
         self.lbl_estado = tk.Label(banner, text="ESTADO: IDLE", bg="#22262e", fg="#58a6ff", font=("Consolas", 15, "bold"))
         self.lbl_estado.pack(side="left")
+
+        self.lbl_perfil = tk.Label(banner, text="PERFIL NO ESP: ?", bg="#22262e", fg="#8b949e",
+                                   font=("Consolas", 15, "bold"))
+        self.lbl_perfil.pack(side="left", padx=(28, 0))
 
         self.lbl_tempo = tk.Label(banner, text="Torra: 0.0 s  |  Falha: NONE", bg="#22262e", fg="#c9d1d9", font=("Consolas", 12))
         self.lbl_tempo.pack(side="right")
@@ -226,18 +250,29 @@ class SupervisorTorrador(tk.Tk):
         bot = tk.Frame(self, bg="#121417", padx=12, pady=8)
         bot.pack(fill="x", pady=(6, 0))
 
-        botoes_rapidos = [
-            ("STATUS", "STATUS", "#2d333b"),
-            ("START", "START", "#1f6feb"),
-            ("CHARGE", "CHARGE", "#238636"),
-            ("DROP", "DROP", "#d29922"),
-            ("ABORT", "ABORT", "#da3633"),
-        ]
-        for rotulo, cmd, cor in botoes_rapidos:
+        tk.Button(
+            bot, text="STATUS", command=lambda: self._enviar_cmd("STATUS"),
+            bg="#2d333b", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=3
+        ).pack(side="left", padx=(0, 10))
+
+        # START;<perfil>: um botão por perfil (só vale em IDLE/DONE; o firmware ignora no meio da torra)
+        for nome, cor_alvo, bg, fg in PERFIS:
+            btn = tk.Button(
+                bot, text=f"▶ {nome} ({cor_alvo})", command=lambda n=nome: self._iniciar_perfil(n),
+                bg=bg, fg=fg, activebackground=bg, disabledforeground="#6e7681",
+                font=("Segoe UI", 9, "bold"), relief="flat", bd=0, padx=10, pady=3,
+                highlightthickness=0,
+            )
+            btn.pack(side="left", padx=(0, 6))
+            self.btns_perfil[nome] = btn
+
+        for rotulo, cmd, cor in [("CHARGE", "CHARGE", "#238636"), ("DROP", "DROP", "#d29922"),
+                                 ("ABORT", "ABORT", "#da3633")]:
             tk.Button(
                 bot, text=rotulo, command=lambda c=cmd: self._enviar_cmd(c),
                 bg=cor, fg="white", font=("Segoe UI", 9, "bold"), relief="flat", padx=10, pady=3
-            ).pack(side="left", padx=(0, 6))
+            ).pack(side="left", padx=(10 if rotulo == "CHARGE" else 0, 6))
+        self._atualizar_perfil()
 
         self.entry_cmd = tk.Entry(bot, bg="#22262e", fg="white", insertbackground="white", font=("Consolas", 10), relief="flat")
         self.entry_cmd.pack(side="left", fill="x", expand=True, padx=(8, 6), ipady=4)
@@ -248,6 +283,31 @@ class SupervisorTorrador(tk.Tk):
         # Mini caixa só para respostas de texto (STATUS, OK, etc.)
         self.txt_msg = tk.Text(self, height=4, bg="#0d1117", fg="#7ee787", font=("Consolas", 9), relief="flat", padx=10, pady=6)
         self.txt_msg.pack(fill="x", padx=12, pady=(0, 10))
+
+    def _iniciar_perfil(self, nome):
+        if self.estado_esp not in (None,) + ESTADOS_LIVRES:
+            self._log_msg(f"# torra em andamento ({self.estado_esp}): START;{nome} ignorado")
+            return
+        self._enviar_cmd(f"START;{nome}")  # a saída de IDLE/DONE dispara o STATUS que confirma o perfil
+
+    def _atualizar_perfil(self):
+        """Mostra o perfil do ESP e realça o botão dele; trava os botões durante a torra."""
+        conectado = self.ser is not None and self.ser.is_open
+        info = {n: (alvo, bg, fg) for n, alvo, bg, fg in PERFIS}
+        if self.perfil_esp:
+            alvo, bg, fg = info.get(self.perfil_esp, ("", "#22262e", "#c9d1d9"))
+            em_torra = self.estado_esp not in (None,) + ESTADOS_LIVRES
+            rotulo = "PERFIL EM TORRA" if em_torra else "PERFIL NO ESP"
+            self.lbl_perfil.config(text=f" {rotulo}: {self.perfil_esp}" + (f" ({alvo}) " if alvo else " "),
+                                   bg=bg, fg=fg)
+        else:
+            self.lbl_perfil.config(text="PERFIL NO ESP: ?" if conectado else "PERFIL NO ESP: --",
+                                   fg="#8b949e", bg="#22262e")
+        livre = conectado and self.estado_esp in (None,) + ESTADOS_LIVRES
+        for nome, btn in self.btns_perfil.items():
+            ativo = nome == self.perfil_esp
+            btn.config(state="normal" if livre else "disabled",
+                       relief="solid" if ativo else "flat", bd=2 if ativo else 0)
 
     def _limpar_grafico(self):
         self.t0_ms = None
@@ -290,6 +350,8 @@ class SupervisorTorrador(tk.Tk):
                 self.arquivo_csv.close()
             self.btn_conectar.config(text="Conectar & Gravar Log", bg="#238636")
             self.lbl_arquivo.config(text="Desconectado", fg="#8b949e")
+            self.perfil_esp = self.estado_esp = None
+            self._atualizar_perfil()
             return
 
         porta = self.combo_porta.get()
@@ -315,6 +377,9 @@ class SupervisorTorrador(tk.Tk):
             self.lbl_arquivo.config(text=f"Gravando: {caminho_csv}", fg="#3fb950")
 
             threading.Thread(target=self._thread_serial, daemon=True).start()
+            self.perfil_esp = self.estado_esp = None
+            self._atualizar_perfil()
+            self.after(800, lambda: self._enviar_cmd("STATUS"))  # descobre o perfil selecionado
         except Exception as e:
             self._log_msg(f"Erro ao abrir {porta}: {e}")
 
@@ -361,6 +426,10 @@ class SupervisorTorrador(tk.Tk):
                 raw = self.fila_rx.get_nowait()
                 if not raw.startswith("D,"):
                     self._log_msg(raw)
+                    st = parse_status(raw)
+                    if st:
+                        self.estado_esp, self.perfil_esp = st
+                        self._atualizar_perfil()
                     continue
 
                 p = raw.split(",")
@@ -395,6 +464,16 @@ class SupervisorTorrador(tk.Tk):
                 atualizou_plot = True
 
                 # Atualiza cartões
+                if state != self.estado_esp:
+                    saiu_de_livre = self.estado_esp in ESTADOS_LIVRES and state not in ESTADOS_LIVRES
+                    self.estado_esp = state
+                    if saiu_de_livre:
+                        self.perfil_esp = None  # "?" até o STATUS confirmar
+                    self._atualizar_perfil()
+                    if saiu_de_livre:
+                        # Torra iniciada (botão, START digitado ou botão BOOT): pergunta ao ESP
+                        # qual perfil está rodando em vez de supor.
+                        self._enviar_cmd("STATUS")
                 self.lbl_estado.config(text=f"ESTADO: {state}")
                 self.lbl_tempo.config(text=f"Torra: {float(roast_s):.1f} s  |  Falha: {fault}")
 

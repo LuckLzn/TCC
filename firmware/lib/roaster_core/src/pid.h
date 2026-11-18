@@ -2,7 +2,8 @@
 //  - anti-windup por clamping (integração condicional);
 //  - derivada calculada sobre a medição (evita "derivative kick" quando o SP muda);
 //  - filtro passa-baixa de 1ª ordem opcional na derivada;
-//  - termo de feedforward opcional (inversão estática do modelo FOPDT).
+//  - termo de feedforward opcional (inversão estática do modelo FOPDT);
+//  - banda de integração opcional: com |erro| > banda a integral fica congelada.
 #pragma once
 
 namespace roaster {
@@ -27,6 +28,9 @@ class Pid {
 
   void configure(const PidConfig& cfg);
   void setGains(const PidGains& g) { cfg_.gains = g; }
+  // Integra só com |erro| <= band (0 = sempre). Usado no pré-aquecimento: na aproximação
+  // de um degrau grande a integral acumulada empurra a BT além do SP.
+  void setIntegralBand(float band) { i_band_ = band; }
   const PidConfig& config() const { return cfg_; }
 
   // Zera integral/derivada. pv: medição atual (evita pico de derivada no 1º passo).
@@ -48,6 +52,7 @@ class Pid {
   float p_ = 0.0f;
   bool has_prev_ = false;
   bool saturated_ = false;
+  float i_band_ = 0.0f;
 };
 
 // Feedforward a partir do modelo FOPDT identificado na Fase 1:

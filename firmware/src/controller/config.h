@@ -61,6 +61,12 @@ constexpr uint32_t kAudioBlock = 512;  // ~5,9 ms por bloco a ~87 kHz (n da FFT 
 constexpr uint32_t kCamStaleMs = 5000;
 constexpr float kCamMinValidFrac = 0.2f;
 
+// Pré-aquecimento: o PID só integra com |SP - BT| <= esta banda. Sem ela, nos ~20 s em que
+// a resistência sai dos 99 % com erro de 10-20 °C, a integral somava +4 a +7 % e a BT passava
+// 3-9 °C do SP (torras de 17/11/2026). 8 °C: simulação com o FOPDT da câmara vazia ajustado aos
+// logs (LTLT: +6,9 -> +2,1 °C). Na torra (DRYING em diante) não há banda.
+constexpr float kPreheatIntegralBandC = 8.0f;
+
 // Tarefas FreeRTOS (RNF-04): Core 1 = controle, Core 0 = DSP
 constexpr int kCoreControl = 1;
 constexpr int kCoreDsp = 0;

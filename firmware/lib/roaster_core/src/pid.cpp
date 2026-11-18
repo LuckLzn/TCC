@@ -37,7 +37,8 @@ float Pid::update(float sp, float pv, float ff) {
   const float u_candidate = ff + p_ + i_candidate + d_;
   const bool push_high = u_candidate > cfg_.out_max && e > 0.0f;
   const bool push_low = u_candidate < cfg_.out_min && e < 0.0f;
-  if (!push_high && !push_low) integral_ = i_candidate;
+  const bool out_of_band = i_band_ > 0.0f && (e > i_band_ || e < -i_band_);
+  if (!push_high && !push_low && !out_of_band) integral_ = i_candidate;
 
   const float u = ff + p_ + integral_ + d_;
   const float u_sat = clampf(u, cfg_.out_min, cfg_.out_max);

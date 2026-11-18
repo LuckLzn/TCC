@@ -23,7 +23,11 @@ void load(Settings& s) {
   s.model.tau = p.getFloat("mtau", s.model.tau);
   s.model.theta = p.getFloat("mth", s.model.theta);
   s.model.t_amb = p.getFloat("mamb", s.model.t_amb);
-  s.preheat_k = p.getFloat("pk", s.preheat_k);
+  // "pk" (um K só, versões anteriores) vale para o MTMT, em que foi medido.
+  if (p.isKey("pk")) s.preheat_k[1] = p.getFloat("pk", s.preheat_k[1]);
+  const char* pk_keys[3] = {"pkH", "pkM", "pkL"};
+  for (int i = 0; i < 3; ++i)
+    if (p.isKey(pk_keys[i])) s.preheat_k[i] = p.getFloat(pk_keys[i], s.preheat_k[i]);
   s.crack_threshold = p.getFloat("cthr", s.crack_threshold);
   s.crack_band_over_low = p.getFloat("cbol", s.crack_band_over_low);
   s.zc_offset_us = p.getInt("zcoff", s.zc_offset_us);
@@ -43,7 +47,10 @@ bool save(const Settings& s) {
   p.putFloat("mtau", s.model.tau);
   p.putFloat("mth", s.model.theta);
   p.putFloat("mamb", s.model.t_amb);
-  p.putFloat("pk", s.preheat_k);
+  p.putFloat("pkH", s.preheat_k[0]);
+  p.putFloat("pkM", s.preheat_k[1]);
+  p.putFloat("pkL", s.preheat_k[2]);
+  p.remove("pk");
   p.putFloat("cthr", s.crack_threshold);
   p.putFloat("cbol", s.crack_band_over_low);
   p.putInt("zcoff", s.zc_offset_us);

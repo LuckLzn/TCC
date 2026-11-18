@@ -229,11 +229,12 @@ void controlTask(void*) {
     PidGains gains;
     FopdtModel model;
     float preheat_k;
+    const int pk_idx = preheatIndex(profile.name);
     {
       Lock l;
       gains = g_settings.gains;
       model = g_settings.model;
-      preheat_k = g_settings.preheat_k;
+      preheat_k = g_settings.preheat_k[pk_idx];
     }
     pid.setGains(gains);
 
@@ -299,7 +300,7 @@ void controlTask(void*) {
         if (k_new > 0.5f && k_new < 6.0f) {
           preheat_k = 0.5f * preheat_k + 0.5f * k_new;
           Lock l;
-          g_settings.preheat_k = preheat_k;  // RAM; SAVE grava na NVS
+          g_settings.preheat_k[pk_idx] = preheat_k;  // só do perfil em uso; SAVE grava na NVS
         }
       }
     }
@@ -309,6 +310,7 @@ void controlTask(void*) {
       if (prev_mode != HeaterMode::Pid) pid.reset(bt);
       FopdtModel m = model;
       if (o.state == State::Preheat && preheat_k > 0.0f) m.k = preheat_k;  // câmara vazia
+      pid.setIntegralBand(o.state == State::Preheat ? cfg::kPreheatIntegralBandC : 0.0f);
       u = pid.update(o.sp_c, bt, fopdtFeedforward(m, o.sp_c, o.sp_slope_c_per_s));
       u_pid_last = u;
     } else if (o.heater == HeaterMode::OpenLoop) {
@@ -542,9 +544,9 @@ void printStatus() {
                 t.preheat_ready);
   Serial.printf(
       "# PID kp=%.4f ki=%.5f kd=%.4f | modelo K=%.3f tau=%.1f theta=%.1f Tamb=%.1f | "
-      "K pre-aquec.=%.3f\n",
+      "K pre-aquec. H/M/L=%.3f/%.3f/%.3f\n",
       s.gains.kp, s.gains.ki, s.gains.kd, s.model.k, s.model.tau, s.model.theta, s.model.t_amb,
-      s.preheat_k);
+      s.preheat_k[0], s.preheat_k[1], s.preheat_k[2]);
   Serial.printf("# crack thr=%.2f b/l=%.2f | audio ok=%d fs_medida=%.0f Hz | ZC n=%lu off=%ld us\n",
                 s.crack_threshold, s.crack_band_over_low, g_audio_ok, g_audio_fs,
                 static_cast<unsigned long>(dimmer::zeroCrossCount()),

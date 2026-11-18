@@ -73,6 +73,7 @@ def test_analyze_metrics(tmp_path):
     assert r["fc_error_s"] == 5
     assert r["final_hue"] == pytest.approx(25.0)
     assert r["l_verde"] == pytest.approx(50.0)  # grão verde: 15 a 45 s após a carga
+    assert r["preaq_overshoot_c"] == pytest.approx(-2.0)  # BT 2 °C abaixo do SP no pré-aquecimento
 
 
 def test_analyze_camera_diagnostics(tmp_path):

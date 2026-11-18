@@ -116,8 +116,10 @@ class Gains:
 
 
 class Pid:
-    def __init__(self, g: Gains, ts: float = 1.0, out_min: float = 0.0, out_max: float = 100.0):
+    def __init__(self, g: Gains, ts: float = 1.0, out_min: float = 0.0, out_max: float = 100.0,
+                 i_band: float = 0.0):
         self.g, self.ts, self.lo, self.hi = g, ts, out_min, out_max
+        self.i_band = i_band  # integra só com |e| <= i_band (0 = sempre), como setIntegralBand
         self.i = 0.0
         self.prev_pv: float | None = None
 
@@ -132,7 +134,8 @@ class Pid:
         self.prev_pv = pv
         i_cand = self.i + self.g.ki * self.ts * e
         u_cand = ff + p + i_cand + d
-        if not ((u_cand > self.hi and e > 0) or (u_cand < self.lo and e < 0)):
+        out_of_band = self.i_band > 0 and abs(e) > self.i_band
+        if not ((u_cand > self.hi and e > 0) or (u_cand < self.lo and e < 0) or out_of_band):
             self.i = i_cand
         return float(min(max(ff + p + self.i + d, self.lo), self.hi))
 
