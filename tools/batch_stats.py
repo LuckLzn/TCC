@@ -34,6 +34,7 @@ METRICS = [
     ("u_preaq_pct", "Potência no fim do pré-aquecimento [%]"),
     ("k_vazio", "K da câmara vazia [°C/%] (controle da vazão)"),
     ("preaq_overshoot_c", "Overshoot do pré-aquecimento [°C]"),
+    ("preaq_estavel_s", "BT estável antes da carga [s]"),
     ("u_maillard_pct", "Potência média na Maillard [%]"),
     ("fc_time_s", "Tempo até o FC [s]"),
     ("drop_time_s", "Tempo total [s]"),

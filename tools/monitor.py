@@ -21,6 +21,9 @@ PERFIS = [
     ("LTLT", "escura", "#4a2c17", "white"),
 ]
 ESTADOS_LIVRES = ("IDLE", "DONE")  # o firmware só aceita START nesses estados
+# Pronto para carga: mesmo critério do firmware (FsmConfig::preheat_band_c / preheat_settle_s).
+PREAQ_BANDA_C = 1.5
+PREAQ_ESTAVEL_S = 60
 
 _RE_STATUS = re.compile(r"estado=(\w+)\s+perfil=(\w+)")
 
@@ -55,6 +58,7 @@ class SupervisorTorrador(tk.Tk):
         self.perfil_esp = None    # perfil selecionado no ESP (lido do STATUS)
         self.estado_esp = None    # estado da FSM (linhas D ou STATUS)
         self.btns_perfil = {}
+        self.preaq_estavel_s = 0  # segundos seguidos com a BT na banda da carga
 
         # Buffers do gráfico em tempo real
         self.t0_ms = None
@@ -475,7 +479,18 @@ class SupervisorTorrador(tk.Tk):
                         # qual perfil está rodando em vez de supor.
                         self._enviar_cmd("STATUS")
                 self.lbl_estado.config(text=f"ESTADO: {state}")
-                self.lbl_tempo.config(text=f"Torra: {float(roast_s):.1f} s  |  Falha: {fault}")
+                if state == "PREHEAT" and sp_f > 0:
+                    self.preaq_estavel_s = self.preaq_estavel_s + 1 if abs(erro) <= PREAQ_BANDA_C else 0
+                    if self.preaq_estavel_s >= PREAQ_ESTAVEL_S:
+                        txt, cor = f"PRONTO PARA CARGA (estável há {self.preaq_estavel_s} s)", "#3fb950"
+                    elif self.preaq_estavel_s > 0:
+                        txt, cor = f"Pré-aq.: estável há {self.preaq_estavel_s}/{PREAQ_ESTAVEL_S} s — aguarde", "#d29922"
+                    else:
+                        txt, cor = f"Pré-aq.: BT fora de ±{PREAQ_BANDA_C:g} °C do SP — aguarde", "#d29922"
+                    self.lbl_tempo.config(text=f"{txt}  |  Falha: {fault}", fg=cor)
+                else:
+                    self.preaq_estavel_s = 0
+                    self.lbl_tempo.config(text=f"Torra: {float(roast_s):.1f} s  |  Falha: {fault}", fg="#c9d1d9")
 
                 self.lbl_bt.config(text=f"BT: {bt_f:.2f} °C")
                 self.lbl_sp_err.config(text=f"SP: {sp_f:.2f} °C   |   Erro: {erro:+.2f} °C")

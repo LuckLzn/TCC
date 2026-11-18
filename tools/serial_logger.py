@@ -86,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     last_heater = 0.0
     last_state = ""
     charge_sent = False
+    stable_s = 0  # segundos seguidos com a BT na banda da carga (PREHEAT)
     rows = 0
     print(f"gravando em {path} (Ctrl+C para parar)")
     with path.open("w", newline="", encoding="utf-8") as fh:
@@ -112,7 +113,8 @@ def main(argv: list[str] | None = None) -> int:
                           f"  pot={row['heater']:5.1f}%  H={row['hue']:5.1f}  {ev:<12}", end="", flush=True)
                     if ev:
                         print()
-                    if args.auto_charge and not charge_sent and state == "PREHEAT" and _preheat_ready(row):
+                    stable_s = stable_s + 1 if state == "PREHEAT" and _preheat_in_band(row) else 0
+                    if args.auto_charge and not charge_sent and stable_s >= PREHEAT_SETTLE_S:
                         send(ser, "CHARGE")
                         charge_sent = True
                     if args.start and state == "DONE" and last_state != "DONE":
@@ -135,9 +137,14 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _preheat_ready(row: dict) -> bool:
-    # O firmware não envia a flag "pronto" no CSV; usa-se |SP - BT| < 3 °C no pré-aquecimento.
-    return abs(row["sp"] - row["bt"]) < 3.0
+# Mesmo critério do firmware (FsmConfig::preheat_band_c / preheat_settle_s): BT a ±1,5 °C
+# da carga por 60 s seguidos (linhas a 1 Hz). O CSV não traz a flag "pronto".
+PREHEAT_BAND_C = 1.5
+PREHEAT_SETTLE_S = 60
+
+
+def _preheat_in_band(row: dict) -> bool:
+    return abs(row["sp"] - row["bt"]) <= PREHEAT_BAND_C
 
 
 if __name__ == "__main__":

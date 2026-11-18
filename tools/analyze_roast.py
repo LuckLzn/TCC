@@ -111,6 +111,10 @@ def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = No
             pre = pre[pre["t"] >= starts.iloc[-1]]
         fim = pre[pre["t"] >= t_charge - 20.0]
         out["preaq_overshoot_c"] = float((pre["bt"] - pre["sp"]).max())
+        # Segundos seguidos com a BT a ±1,5 °C do SP até a carga (o firmware pede 60 s).
+        fora = pre[(pre["bt"] - pre["sp"]).abs() > 1.5]
+        ult_fora = fora["t"].max() if len(fora) else pre["t"].min() - 1.0
+        out["preaq_estavel_s"] = float(t_charge - ult_fora - 1.0)
         out["u_preaq_pct"] = float(fim["heater"].mean()) if len(fim) else None
         if len(fim) and fim["heater"].mean() > 1.0:
             out["k_vazio"] = float((fim["bt"].mean() - 24.0) / fim["heater"].mean())

@@ -45,8 +45,14 @@ void test_full_roast_with_acoustic_first_crack() {
   TEST_ASSERT_TRUE(o.event == RoastEvent::Start);
   TEST_ASSERT_EQUAL_FLOAT(155.0f, o.sp_c);
   TEST_ASSERT_FALSE(o.preheat_ready);
-  h.in.bt_c = 154.0f;
+  h.in.bt_c = 154.0f;  // dentro da banda (±1,5 °C), mas só fica pronto após 60 s estável
+  TEST_ASSERT_FALSE(h.tick().preheat_ready);
+  for (int i = 0; i < 59; ++i) h.tick();
   TEST_ASSERT_TRUE(h.tick().preheat_ready);
+  h.in.bt_c = 158.0f;  // saiu da banda: recomeça a contagem
+  TEST_ASSERT_FALSE(h.tick().preheat_ready);
+  h.in.bt_c = 155.0f;
+  TEST_ASSERT_FALSE(h.tick().preheat_ready);
 
   h.in.cmd_charge = true;
   h.in.bt_c = 80.0f;

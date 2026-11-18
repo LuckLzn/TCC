@@ -1,0 +1,201 @@
+diff --git a/docs/procedimentos.md b/docs/procedimentos.md
+index 2961c50..732c81f 100644
+--- a/docs/procedimentos.md
++++ b/docs/procedimentos.md
+@@ -136,8 +136,11 @@ Antes da bateria oficial:
+    anotar o commit do firmware e dos perfis (`git rev-parse --short HEAD`). Nada de ajustar
+    ganhos, perfis ou câmera no meio da bateria.
+ 3. **Condições iguais em todo lote**: iniciar o `START` com a câmara abaixo de 40 °C; dar o
+-   `CHARGE` com a BT estável a ±1 °C da temperatura de carga por ~30 s (o pré-aquecimento pode
+-   passar 2–3 °C do alvo antes de assentar); mesmo café e mesma pesagem.
++   `CHARGE` só com a BT estável a ±1,5 °C da temperatura de carga por 60 s seguidos (o monitor
++   mostra "PRONTO PARA CARGA", o `STATUS` mostra `pronto=1` e o `serial_logger --auto-charge` espera
++   o mesmo); mesmo café e mesma pesagem. Na HTST de 17/11/2026 22:12 a carga saiu com só 21 s de
++   BT estável: vale 3 °C mais fundo e erro médio de 1,78 °C (acima do RNF-01), contra 1,18 °C
++   na HTST anterior, com 53 s. O `analyze_roast.py` registra isso em `preaq_estavel_s`.
+ 4. **Câmera com exposição fixa**: `CAM:INFO` deve mostrar `aec=0`, `agc=0` e `awb=0` com valores
+    salvos (`CAM:EXP;<aec>;<agc>` e `CAM:SAVE`), além de LED e ROI definitivos. Com o `LOCK`
+    automático a exposição depende do que a câmera vê no boot e o L\* absoluto muda de lote a lote
+diff --git a/firmware/lib/roaster_core/src/fsm.cpp b/firmware/lib/roaster_core/src/fsm.cpp
+index ecd13bc..c43cd42 100644
+--- a/firmware/lib/roaster_core/src/fsm.cpp
++++ b/firmware/lib/roaster_core/src/fsm.cpp
+@@ -52,6 +52,7 @@ void RoastFsm::enter(State s, FsmOutputs& out, RoastEvent ev) {
+     // Arme e debounce de cor nunca atravessam uma troca de estado.
+     fc_armed_ = false;
+     resetColorHold();
++    preheat_stable_since_ = -1.0f;
+   }
+   state_ = s;
+   if (ev != RoastEvent::None) out.event = ev;
+@@ -248,7 +249,13 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
+       out.heater = HeaterMode::Pid;
+       out.sp_c = profile_.charge_temp_c;
+       out.fan_pct = profile_.fan_roast_pct;
+-      out.preheat_ready = in.bt_c >= profile_.charge_temp_c - cfg_.preheat_band_c;
++      if (fabsf(in.bt_c - profile_.charge_temp_c) <= cfg_.preheat_band_c) {
++        if (preheat_stable_since_ < 0.0f) preheat_stable_since_ = in.t_s;
++      } else {
++        preheat_stable_since_ = -1.0f;
++      }
++      out.preheat_ready = preheat_stable_since_ >= 0.0f &&
++                          in.t_s - preheat_stable_since_ >= cfg_.preheat_settle_s;
+       break;
+ 
+     case State::Drying:
+diff --git a/firmware/lib/roaster_core/src/fsm.h b/firmware/lib/roaster_core/src/fsm.h
+index b9c87dc..35beb07 100644
+--- a/firmware/lib/roaster_core/src/fsm.h
++++ b/firmware/lib/roaster_core/src/fsm.h
+@@ -110,7 +110,13 @@ struct FsmConfig {
+   size_t fc_min_pops = 2;          // estalos (já armado) para homologar o FC
+   float fc_window_s = 20.0f;
+   float cool_end_c = 50.0f;
+-  float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
++  // Pré-aquecido ("pronto" no STATUS) só com a BT a ±preheat_band_c da carga por
++  // preheat_settle_s seguidos: carregar logo que a BT cruza o SP pega a câmara ainda sem
++  // calor acumulado nas paredes (HTST de 17/11/2026 22:12: carga 5 s após cruzar, vale
++  // 3 °C mais fundo e erro de até 7,5 °C na subida; 21 s estável: erro médio 1,78 °C, contra
++  // 1,18 °C na HTST anterior, com 53 s estável).
++  float preheat_band_c = 1.5f;
++  float preheat_settle_s = 60.0f;
+   // Transição da carga: SP = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s).
+   // Como a curva começa na temperatura de carga, o offset é pequeno (a BT na carga
+   // difere poucos graus do pré-aquecimento); a exponencial só evita degrau no erro.
+@@ -153,6 +159,7 @@ class RoastFsm {
+   float roast_time_final_ = 0.0f;
+   DropReason drop_reason_ = DropReason::None;
+   bool fc_armed_ = false;            // latch do arme acústico (só na MAILLARD)
++  float preheat_stable_since_ = -1.0f;  // início do trecho com a BT na banda da carga
+   float color_hold_s_ = 0.0f;        // tempo acumulado no alvo de cor
+   float color_last_t_s_ = -1.0f;     // instante da última avaliação de cor
+   uint8_t color_hits_ = 0;           // amostras consecutivas no alvo
+diff --git a/firmware/test/test_fsm/test_main.cpp b/firmware/test/test_fsm/test_main.cpp
+index 2a221fd..f5a7341 100644
+--- a/firmware/test/test_fsm/test_main.cpp
++++ b/firmware/test/test_fsm/test_main.cpp
+@@ -45,8 +45,14 @@ void test_full_roast_with_acoustic_first_crack() {
+   TEST_ASSERT_TRUE(o.event == RoastEvent::Start);
+   TEST_ASSERT_EQUAL_FLOAT(155.0f, o.sp_c);
+   TEST_ASSERT_FALSE(o.preheat_ready);
+-  h.in.bt_c = 154.0f;
++  h.in.bt_c = 154.0f;  // dentro da banda (±1,5 °C), mas só fica pronto após 60 s estável
++  TEST_ASSERT_FALSE(h.tick().preheat_ready);
++  for (int i = 0; i < 59; ++i) h.tick();
+   TEST_ASSERT_TRUE(h.tick().preheat_ready);
++  h.in.bt_c = 158.0f;  // saiu da banda: recomeça a contagem
++  TEST_ASSERT_FALSE(h.tick().preheat_ready);
++  h.in.bt_c = 155.0f;
++  TEST_ASSERT_FALSE(h.tick().preheat_ready);
+ 
+   h.in.cmd_charge = true;
+   h.in.bt_c = 80.0f;
+diff --git a/tools/analyze_roast.py b/tools/analyze_roast.py
+index 15b4ffb..d00f674 100644
+--- a/tools/analyze_roast.py
++++ b/tools/analyze_roast.py
+@@ -111,6 +111,10 @@ def analyze(df: pd.DataFrame, settle_s: float = 60.0, mass_in: float | None = No
+             pre = pre[pre["t"] >= starts.iloc[-1]]
+         fim = pre[pre["t"] >= t_charge - 20.0]
+         out["preaq_overshoot_c"] = float((pre["bt"] - pre["sp"]).max())
++        # Segundos seguidos com a BT a ±1,5 °C do SP até a carga (o firmware pede 60 s).
++        fora = pre[(pre["bt"] - pre["sp"]).abs() > 1.5]
++        ult_fora = fora["t"].max() if len(fora) else pre["t"].min() - 1.0
++        out["preaq_estavel_s"] = float(t_charge - ult_fora - 1.0)
+         out["u_preaq_pct"] = float(fim["heater"].mean()) if len(fim) else None
+         if len(fim) and fim["heater"].mean() > 1.0:
+             out["k_vazio"] = float((fim["bt"].mean() - 24.0) / fim["heater"].mean())
+diff --git a/tools/batch_stats.py b/tools/batch_stats.py
+index 5e7d789..9a481a6 100644
+--- a/tools/batch_stats.py
++++ b/tools/batch_stats.py
+@@ -34,6 +34,7 @@ METRICS = [
+     ("u_preaq_pct", "Potência no fim do pré-aquecimento [%]"),
+     ("k_vazio", "K da câmara vazia [°C/%] (controle da vazão)"),
+     ("preaq_overshoot_c", "Overshoot do pré-aquecimento [°C]"),
++    ("preaq_estavel_s", "BT estável antes da carga [s]"),
+     ("u_maillard_pct", "Potência média na Maillard [%]"),
+     ("fc_time_s", "Tempo até o FC [s]"),
+     ("drop_time_s", "Tempo total [s]"),
+diff --git a/tools/monitor.py b/tools/monitor.py
+index 1b7bbca..421a405 100644
+--- a/tools/monitor.py
++++ b/tools/monitor.py
+@@ -21,6 +21,9 @@ PERFIS = [
+     ("LTLT", "escura", "#4a2c17", "white"),
+ ]
+ ESTADOS_LIVRES = ("IDLE", "DONE")  # o firmware só aceita START nesses estados
++# Pronto para carga: mesmo critério do firmware (FsmConfig::preheat_band_c / preheat_settle_s).
++PREAQ_BANDA_C = 1.5
++PREAQ_ESTAVEL_S = 60
+ 
+ _RE_STATUS = re.compile(r"estado=(\w+)\s+perfil=(\w+)")
+ 
+@@ -55,6 +58,7 @@ class SupervisorTorrador(tk.Tk):
+         self.perfil_esp = None    # perfil selecionado no ESP (lido do STATUS)
+         self.estado_esp = None    # estado da FSM (linhas D ou STATUS)
+         self.btns_perfil = {}
++        self.preaq_estavel_s = 0  # segundos seguidos com a BT na banda da carga
+ 
+         # Buffers do gráfico em tempo real
+         self.t0_ms = None
+@@ -475,7 +479,18 @@ class SupervisorTorrador(tk.Tk):
+                         # qual perfil está rodando em vez de supor.
+                         self._enviar_cmd("STATUS")
+                 self.lbl_estado.config(text=f"ESTADO: {state}")
+-                self.lbl_tempo.config(text=f"Torra: {float(roast_s):.1f} s  |  Falha: {fault}")
++                if state == "PREHEAT" and sp_f > 0:
++                    self.preaq_estavel_s = self.preaq_estavel_s + 1 if abs(erro) <= PREAQ_BANDA_C else 0
++                    if self.preaq_estavel_s >= PREAQ_ESTAVEL_S:
++                        txt, cor = f"PRONTO PARA CARGA (estável há {self.preaq_estavel_s} s)", "#3fb950"
++                    elif self.preaq_estavel_s > 0:
++                        txt, cor = f"Pré-aq.: estável há {self.preaq_estavel_s}/{PREAQ_ESTAVEL_S} s — aguarde", "#d29922"
++                    else:
++                        txt, cor = f"Pré-aq.: BT fora de ±{PREAQ_BANDA_C:g} °C do SP — aguarde", "#d29922"
++                    self.lbl_tempo.config(text=f"{txt}  |  Falha: {fault}", fg=cor)
++                else:
++                    self.preaq_estavel_s = 0
++                    self.lbl_tempo.config(text=f"Torra: {float(roast_s):.1f} s  |  Falha: {fault}", fg="#c9d1d9")
+ 
+                 self.lbl_bt.config(text=f"BT: {bt_f:.2f} °C")
+                 self.lbl_sp_err.config(text=f"SP: {sp_f:.2f} °C   |   Erro: {erro:+.2f} °C")
+diff --git a/tools/serial_logger.py b/tools/serial_logger.py
+index cbc82ae..fbc4393 100644
+--- a/tools/serial_logger.py
++++ b/tools/serial_logger.py
+@@ -86,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
+     last_heater = 0.0
+     last_state = ""
+     charge_sent = False
++    stable_s = 0  # segundos seguidos com a BT na banda da carga (PREHEAT)
+     rows = 0
+     print(f"gravando em {path} (Ctrl+C para parar)")
+     with path.open("w", newline="", encoding="utf-8") as fh:
+@@ -112,7 +113,8 @@ def main(argv: list[str] | None = None) -> int:
+                           f"  pot={row['heater']:5.1f}%  H={row['hue']:5.1f}  {ev:<12}", end="", flush=True)
+                     if ev:
+                         print()
+-                    if args.auto_charge and not charge_sent and state == "PREHEAT" and _preheat_ready(row):
++                    stable_s = stable_s + 1 if state == "PREHEAT" and _preheat_in_band(row) else 0
++                    if args.auto_charge and not charge_sent and stable_s >= PREHEAT_SETTLE_S:
+                         send(ser, "CHARGE")
+                         charge_sent = True
+                     if args.start and state == "DONE" and last_state != "DONE":
+@@ -135,9 +137,14 @@ def main(argv: list[str] | None = None) -> int:
+     return 0
+ 
+ 
+-def _preheat_ready(row: dict) -> bool:
+-    # O firmware não envia a flag "pronto" no CSV; usa-se |SP - BT| < 3 °C no pré-aquecimento.
+-    return abs(row["sp"] - row["bt"]) < 3.0
++# Mesmo critério do firmware (FsmConfig::preheat_band_c / preheat_settle_s): BT a ±1,5 °C
++# da carga por 60 s seguidos (linhas a 1 Hz). O CSV não traz a flag "pronto".
++PREHEAT_BAND_C = 1.5
++PREHEAT_SETTLE_S = 60
++
++
++def _preheat_in_band(row: dict) -> bool:
++    return abs(row["sp"] - row["bt"]) <= PREHEAT_BAND_C
+ 
+ 
+ if __name__ == "__main__":

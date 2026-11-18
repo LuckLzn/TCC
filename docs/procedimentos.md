@@ -136,8 +136,11 @@ Antes da bateria oficial:
    anotar o commit do firmware e dos perfis (`git rev-parse --short HEAD`). Nada de ajustar
    ganhos, perfis ou câmera no meio da bateria.
 3. **Condições iguais em todo lote**: iniciar o `START` com a câmara abaixo de 40 °C; dar o
-   `CHARGE` com a BT estável a ±1 °C da temperatura de carga por ~30 s (o pré-aquecimento pode
-   passar 2–3 °C do alvo antes de assentar); mesmo café e mesma pesagem.
+   `CHARGE` só com a BT estável a ±1,5 °C da temperatura de carga por 60 s seguidos (o monitor
+   mostra "PRONTO PARA CARGA", o `STATUS` mostra `pronto=1` e o `serial_logger --auto-charge` espera
+   o mesmo); mesmo café e mesma pesagem. Na HTST de 17/11/2026 22:12 a carga saiu com só 21 s de
+   BT estável: vale 3 °C mais fundo e erro médio de 1,78 °C (acima do RNF-01), contra 1,18 °C
+   na HTST anterior, com 53 s. O `analyze_roast.py` registra isso em `preaq_estavel_s`.
 4. **Câmera com exposição fixa**: `CAM:INFO` deve mostrar `aec=0`, `agc=0` e `awb=0` com valores
    salvos (`CAM:EXP;<aec>;<agc>` e `CAM:SAVE`), além de LED e ROI definitivos. Com o `LOCK`
    automático a exposição depende do que a câmera vê no boot e o L\* absoluto muda de lote a lote

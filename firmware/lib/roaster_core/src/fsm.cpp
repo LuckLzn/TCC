@@ -52,6 +52,7 @@ void RoastFsm::enter(State s, FsmOutputs& out, RoastEvent ev) {
     // Arme e debounce de cor nunca atravessam uma troca de estado.
     fc_armed_ = false;
     resetColorHold();
+    preheat_stable_since_ = -1.0f;
   }
   state_ = s;
   if (ev != RoastEvent::None) out.event = ev;
@@ -248,7 +249,13 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
       out.heater = HeaterMode::Pid;
       out.sp_c = profile_.charge_temp_c;
       out.fan_pct = profile_.fan_roast_pct;
-      out.preheat_ready = in.bt_c >= profile_.charge_temp_c - cfg_.preheat_band_c;
+      if (fabsf(in.bt_c - profile_.charge_temp_c) <= cfg_.preheat_band_c) {
+        if (preheat_stable_since_ < 0.0f) preheat_stable_since_ = in.t_s;
+      } else {
+        preheat_stable_since_ = -1.0f;
+      }
+      out.preheat_ready = preheat_stable_since_ >= 0.0f &&
+                          in.t_s - preheat_stable_since_ >= cfg_.preheat_settle_s;
       break;
 
     case State::Drying:

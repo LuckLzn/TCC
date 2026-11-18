@@ -110,7 +110,13 @@ struct FsmConfig {
   size_t fc_min_pops = 2;          // estalos (já armado) para homologar o FC
   float fc_window_s = 20.0f;
   float cool_end_c = 50.0f;
-  float preheat_band_c = 3.0f;     // tolerância para considerar pré-aquecido
+  // Pré-aquecido ("pronto" no STATUS) só com a BT a ±preheat_band_c da carga por
+  // preheat_settle_s seguidos: carregar logo que a BT cruza o SP pega a câmara ainda sem
+  // calor acumulado nas paredes (HTST de 17/11/2026 22:12: carga 5 s após cruzar, vale
+  // 3 °C mais fundo e erro de até 7,5 °C na subida; 21 s estável: erro médio 1,78 °C, contra
+  // 1,18 °C na HTST anterior, com 53 s estável).
+  float preheat_band_c = 1.5f;
+  float preheat_settle_s = 60.0f;
   // Transição da carga: SP = curva(t) + (BT_carga − curva(0))·exp(−t/charge_tau_s).
   // Como a curva começa na temperatura de carga, o offset é pequeno (a BT na carga
   // difere poucos graus do pré-aquecimento); a exponencial só evita degrau no erro.
@@ -153,6 +159,7 @@ class RoastFsm {
   float roast_time_final_ = 0.0f;
   DropReason drop_reason_ = DropReason::None;
   bool fc_armed_ = false;            // latch do arme acústico (só na MAILLARD)
+  float preheat_stable_since_ = -1.0f;  // início do trecho com a BT na banda da carga
   float color_hold_s_ = 0.0f;        // tempo acumulado no alvo de cor
   float color_last_t_s_ = -1.0f;     // instante da última avaliação de cor
   uint8_t color_hits_ = 0;           // amostras consecutivas no alvo
