@@ -118,7 +118,8 @@ struct FsmConfig {
   // Proteção contra corte precoce por cor (ensaio de 15/11/2026: sombra/reflexo de um
   // quadro gerou DROP por COLOR 5 s após o FC, com DTR = 0,89 %):
   uint8_t color_confirm_samples = 3;  // amostras de 1 Hz seguidas no alvo (fora zera)
-  float color_min_dtr = 0.10f;        // DTR mínimo para aceitar o corte por cor
+  float color_min_dtr = 0.10f;        // DTR mínimo para aceitar o corte por cor (padrão;
+                                      // Profile::color_min_dtr >= 0 sobrepõe)
 };
 
 class RoastFsm {

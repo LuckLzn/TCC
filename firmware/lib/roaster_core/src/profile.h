@@ -31,6 +31,10 @@ struct Profile {
   float drop_l_star = 0.0f;        // corta se CIE L* <= valor (0 desativa); principal
   float drop_hue_deg = 0.0f;       // corta se matiz <= valor (0 desativa); fallback
   float drop_color_hold_s = 5.0f;  // tempo acumulado no alvo exigido para cortar [s]
+  // DTR mínimo para aceitar o corte por cor neste perfil; < 0 usa FsmConfig::color_min_dtr.
+  // HTST clara: o grão já chega ao FC perto da cor alvo (L* ~29-30 a 198 °C em 17/11/2026),
+  // então 10 % de desenvolvimento a escureceria até L* ~25.
+  float color_min_dtr = -1.0f;
   // Quanto do tempo acumulado se perde por segundo fora do alvo:
   //   0 = zera no primeiro quadro fora (debounce estrito);
   //   1 = decai 1 s por segundo fora (tolera o ±1,5 de L* dos grãos girando).

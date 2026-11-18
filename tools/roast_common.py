@@ -222,7 +222,8 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
                    fc_temp: float = 200.0, charge_temp: float | None = None, settle_s: float = 60.0,
                    use_ff: bool = True, t_max: float = 1800.0, noise_c: float = 0.25,
                    seed: int = 1, bean_sink: float = 90.0, charge_tau_s: float = 20.0,
-                   l_noise: float = 0.4, color_samples: int = 5, color_min_dtr: float = 0.10) -> SimResult:
+                   l_noise: float = 0.4, color_samples: int = 5,
+                   color_min_dtr: float | None = None) -> SimResult:
     """Simula do CHARGE até o DROP. O FC é marcado quando a BT cruza fc_temp.
 
     Espelha o firmware: a leitura parte da temperatura de carga (padrão: charge_temp_c
@@ -245,6 +246,8 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
     dtr_target = profile["dtr_target"]
     max_bt = profile["drop_max_bt_c"]
     l_target = profile.get("drop_l_star", 0.0)
+    if color_min_dtr is None:
+        color_min_dtr = profile.get("color_min_dtr", 0.10)
     t_fc = bt_fc = None
     drop = None
     drop_reason = "DTR"
@@ -255,8 +258,8 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
         bt = pl.temp + (rng.normal(0.0, noise_c) if noise_c > 0 else 0.0)
         if noise_c > 0:
             bt = round(bt / 0.25) * 0.25
-        if t_fc is None and bt >= fc_temp:
-            t_fc, bt_fc = t, bt
+        if t_fc is None and bt >= min(fc_temp, profile.get("fc_fallback_temp_c", fc_temp)):
+            t_fc, bt_fc = t, bt  # FC acústico em fc_temp ou fallback por temperatura do perfil
         if t_fc is None:
             sp, slope = profile_setpoint(pts, t)
             if charge_tau_s > 0 and t < 8 * charge_tau_s:

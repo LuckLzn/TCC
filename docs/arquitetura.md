@@ -102,8 +102,8 @@ stateDiagram-v2
   PREHEAT --> DRYING: CHARGE (grãos na câmara)
   DRYING --> MAILLARD: BT ≥ dry_end (160 °C)
   MAILLARD --> DEVELOPMENT: armado (BT ≥ 185 °C, latch) e ≥ 2 estalos em 20 s
-  MAILLARD --> DEVELOPMENT: fallback (BT ≥ 212 °C ou fim da curva)
-  DEVELOPMENT --> COOLING: DTR alvo / cor alvo (L* ou matiz) / BT máx / DROP
+  MAILLARD --> DEVELOPMENT: fallback (BT ≥ 197–199 °C conforme o perfil, ou fim da curva)
+  DEVELOPMENT --> COOLING: teto de DTR / cor alvo (L* ou matiz) / BT máx / DROP
   COOLING --> DONE: BT < 50 °C
   DONE --> PREHEAT: START
   IDLE --> STEP_TEST: STEP;pct
@@ -175,9 +175,9 @@ fim da curva é o fallback por tempo. O FC esperado sai do balanço
 
 | Perfil | Curva (carga → vale → FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
 |---|---|---|---|---|---|---|---|---|
-| HTST | 180 → 127 °C @ 60 s → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 6 °C/min | teto 0,20 | 185 / 202 °C | L\* ≤ 28 (clara) | 215 °C |
-| MTMT | 155 → 110 °C @ 75 s → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | teto 0,22 | 185 / 203 °C | L\* ≤ 25 (média) | 218 °C |
-| LTLT | 140 → 105 °C @ 85 s → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | teto 0,36 | 185 / 205 °C | L\* ≤ 22 (escura) | 222 °C |
+| HTST | 180 → 127 °C @ 60 s → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 6 °C/min | teto 0,25 | 185 / 199 °C | L\* ≤ 29 (clara, ~28 final), DTR ≥ 4 % | 215 °C |
+| MTMT | 155 → 110 °C @ 75 s → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | teto 0,26 | 185 / 199 °C | L\* ≤ 25 (média), DTR ≥ 10 % | 218 °C |
+| LTLT | 140 → 105 °C @ 85 s → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | teto 0,40 | 185 / 197 °C | L\* ≤ 22 (escura), DTR ≥ 10 % | 222 °C |
 
 RoR da curva após o vale (°C/min): HTST 19 → 23 → 16 → 13 → 11,5; MTMT 16 → 21 → 19 → 15 → 12;
 LTLT 14 → 19 → 17 → 14 → 10. A profundidade do vale escala com (carga − ambiente): ~29 % da
@@ -190,14 +190,30 @@ Comuns: soprador 100 % no resfriamento. Fim da secagem: 155 / 158 / 160 °C.
 nas torras MTMT e LTLT de 17/11/2026 o L\* caiu ≈ 0,5 por °C nos dois perfis, e a LTLT cortada por
 DTR 22 % (207,75 °C) saiu com L\* 25,3, a mesma cor da MTMT (25,0 com DTR 18 %). Com o DTR como
 critério principal os três perfis sairiam com a mesma cor. Por isso a **cor é o critério de corte**
-e o `dtr_target` virou **teto** de segurança: HTST L\* ≤ 28 (clara, ≈ 203–205 °C), MTMT L\* ≤ 25
-(média, ≈ 210 °C, calibrado na MTMT de 17/11/2026) e LTLT L\* ≤ 22 (escura, ≈ 214–216 °C), com
-tetos de DTR 20 / 22 / 36 %. A cor só é aceita com DTR ≥ 10 %; para a cor clara chegar depois
-disso o HTST desacelera para 6 °C/min após o FC. Os alvos ficam 3 L\* um do outro, bem acima da
-variação do L\* do grão verde entre lotes (≈ 1). São valores da câmera (não Agtron), válidos só
-com exposição, ganho, LED e ROI fixos; HTST e LTLT foram projetados pela relação L\*–BT e devem ser
-conferidos nas torras de ensaio. Se a câmera falhar, a torra termina pelo teto de DTR (mais
-escura que o alvo) ou pela BT máxima.
+e o `dtr_target` virou **teto** de segurança: HTST clara (dispara em L\* ≤ 29 para terminar perto
+de 28), MTMT L\* ≤ 25 (média, ≈ 210 °C, calibrado na MTMT de 17/11/2026) e LTLT L\* ≤ 22 (escura),
+com tetos de DTR 25 / 26 / 40 %. A cor só é aceita depois de um DTR mínimo (4 % no HTST, 10 % nos
+outros; ver abaixo), e o HTST desacelera para 6 °C/min após o FC. No HTST o L\* cai ~0,1 por segundo perto do FC
+(0,05–0,07 no MTMT e no LTLT), e a confirmação da cor (5 s no alvo, 3 leituras novas) leva ~10 s:
+o gatilho fica 1 L\* acima da cor final desejada. Na primeira HTST (17/11/2026 21:38) o grão
+chegou a L\* 28 a 199,75 °C, ~4 °C antes da relação L\*–BT do MTMT e do LTLT.
+
+**Fallback do FC logo acima do FC real de cada perfil: HTST 199, MTMT 199, LTLT 197 °C.** O FC
+acústico saiu a 191–198 °C, e o operador ouviu os primeiros estalos a 198 °C na HTST e perto de
+190 °C nas LTLT. Nas LTLT de 17/11 (20:31 e 21:09) e na HTST os estalos ficaram abaixo do ruído
+da sala e o FC veio do fallback antigo, a 202 °C (HTST) ou no fim da curva (LTLT, ~202 °C). Como o
+DTR mínimo do corte por cor conta a partir do FC, um fallback tardio atrasa o corte: na HTST ele
+segurou o corte por 42 s e o grão terminou em L\* 24 em vez de 28. Um fallback abaixo do FC real
+(195 °C foi testado) marcaria o FC antes dos estalos e tiraria a chance do microfone; logo acima,
+o microfone tem a janela do FC real e, se falhar, o atraso é de poucos segundos. Os tetos de DTR
+(25 / 26 / 40 %) não devem cortar antes da cor quando o FC é detectado cedo.
+
+**DTR mínimo do corte por cor por perfil** (`color_min_dtr`): 4 % no HTST, 10 % no MTMT e no
+LTLT. Na HTST de 17/11/2026 o grão já estava em L\* ~29–30 no FC real (198 °C); com 10 % de
+desenvolvimento ele chegaria a L\* ~25, a mesma cor da média. Para a cor clara, o HTST aceita o
+corte com 4 % (reaplicando a lógica ao log, com o FC a 198 °C: corte aos 347 s, L\* 28,1, DTR
+4,3 %). É um desenvolvimento curto, característico de torra clara de alta temperatura, e deve ser
+discutido na avaliação sensorial.
 
 ## Segurança (RNF-03)
 

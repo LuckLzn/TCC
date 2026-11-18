@@ -25,6 +25,7 @@ FIELDS = [
     "charge_temp_c", "fan_roast_pct", "fan_cool_pct", "dry_end_temp_c",
     "fc_arm_temp_c", "fc_fallback_temp_c", "dev_ror_c_per_min", "dtr_target",
     "drop_l_star", "drop_hue_deg", "drop_color_hold_s", "drop_max_bt_c", "drop_color_decay",
+    "color_min_dtr",
 ]
 
 
@@ -63,6 +64,8 @@ def validate(p: dict, src: str = "") -> None:
         fail("fc_fallback_temp_c deve ser >= fc_arm_temp_c")
     if not 0 <= p["drop_l_star"] < 100:
         fail("drop_l_star deve estar entre 0 (desativado) e 100")
+    if not 0 <= p["color_min_dtr"] < p["dtr_target"]:
+        fail("color_min_dtr deve estar entre 0 e dtr_target")
     if p["drop_color_hold_s"] < 0:
         fail("drop_color_hold_s não pode ser negativo")
     # A curva descreve a torra inteira, a partir da carga: o primeiro ponto é a temperatura

@@ -139,4 +139,4 @@ def test_color_targets_light_medium_dark_and_cut_by_color():
     for p in prof.values():
         r = simulate_roast(p, m, m, tune(m, "simc"), fc_temp=199.0)
         assert r.drop_reason == "COLOR", p["name"]
-        assert 0.10 <= r.dtr < p["dtr_target"], p["name"]
+        assert p["color_min_dtr"] <= r.dtr < p["dtr_target"], p["name"]

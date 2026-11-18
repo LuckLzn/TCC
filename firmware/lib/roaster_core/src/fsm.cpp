@@ -201,7 +201,9 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
         // pode encerrar a torra depois de DTR >= color_min_dtr.
         const float roast_t = in.t_s - t_charge_;
         const float dtr_now = roast_t > 0.0f ? dev / roast_t : 0.0f;
-        const bool color_drop = updateColorHold(in) && dtr_now >= cfg_.color_min_dtr;
+        const float min_dtr =
+            profile_.color_min_dtr >= 0.0f ? profile_.color_min_dtr : cfg_.color_min_dtr;
+        const bool color_drop = updateColorHold(in) && dtr_now >= min_dtr;
         out.color_hold_s = color_hold_s_;
         out.color_hits = color_hits_;
 

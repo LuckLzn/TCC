@@ -1,0 +1,486 @@
+diff --git a/docs/arquitetura.md b/docs/arquitetura.md
+index 1f972ca..c2333ae 100644
+--- a/docs/arquitetura.md
++++ b/docs/arquitetura.md
+@@ -102,8 +102,8 @@ stateDiagram-v2
+   PREHEAT --> DRYING: CHARGE (grãos na câmara)
+   DRYING --> MAILLARD: BT ≥ dry_end (160 °C)
+   MAILLARD --> DEVELOPMENT: armado (BT ≥ 185 °C, latch) e ≥ 2 estalos em 20 s
+-  MAILLARD --> DEVELOPMENT: fallback (BT ≥ 212 °C ou fim da curva)
+-  DEVELOPMENT --> COOLING: DTR alvo / cor alvo (L* ou matiz) / BT máx / DROP
++  MAILLARD --> DEVELOPMENT: fallback (BT ≥ 197–199 °C conforme o perfil, ou fim da curva)
++  DEVELOPMENT --> COOLING: teto de DTR / cor alvo (L* ou matiz) / BT máx / DROP
+   COOLING --> DONE: BT < 50 °C
+   DONE --> PREHEAT: START
+   IDLE --> STEP_TEST: STEP;pct
+@@ -175,9 +175,9 @@ fim da curva é o fallback por tempo. O FC esperado sai do balanço
+ 
+ | Perfil | Curva (carga → vale → FC esperado → fim) | Carga | Soprador | RoR dev. | DTR | Arme / fallback FC | Corte por cor | BT máx |
+ |---|---|---|---|---|---|---|---|---|
+-| HTST | 180 → 127 °C @ 60 s → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 6 °C/min | teto 0,20 | 185 / 202 °C | L\* ≤ 28 (clara) | 215 °C |
+-| MTMT | 155 → 110 °C @ 75 s → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | teto 0,22 | 185 / 203 °C | L\* ≤ 25 (média) | 218 °C |
+-| LTLT | 140 → 105 °C @ 85 s → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | teto 0,36 | 185 / 205 °C | L\* ≤ 22 (escura) | 222 °C |
++| HTST | 180 → 127 °C @ 60 s → 199 °C @ 332 s → 205 °C @ 362 s | 180 °C | 90 % | 6 °C/min | teto 0,25 | 185 / 199 °C | L\* ≤ 29 (clara, ~28 final), DTR ≥ 4 % | 215 °C |
++| MTMT | 155 → 110 °C @ 75 s → 197 °C @ 394 s → 202 °C @ 424 s | 155 °C | 85 % | 9,2 °C/min | teto 0,26 | 185 / 199 °C | L\* ≤ 25 (média), DTR ≥ 10 % | 218 °C |
++| LTLT | 140 → 105 °C @ 85 s → 196 °C @ 468 s → 202 °C @ 513 s | 140 °C | 80 % | 6,2 °C/min | teto 0,40 | 185 / 197 °C | L\* ≤ 22 (escura), DTR ≥ 10 % | 222 °C |
+ 
+ RoR da curva após o vale (°C/min): HTST 19 → 23 → 16 → 13 → 11,5; MTMT 16 → 21 → 19 → 15 → 12;
+ LTLT 14 → 19 → 17 → 14 → 10. A profundidade do vale escala com (carga − ambiente): ~29 % da
+@@ -190,14 +190,30 @@ Comuns: soprador 100 % no resfriamento. Fim da secagem: 155 / 158 / 160 °C.
+ nas torras MTMT e LTLT de 17/11/2026 o L\* caiu ≈ 0,5 por °C nos dois perfis, e a LTLT cortada por
+ DTR 22 % (207,75 °C) saiu com L\* 25,3, a mesma cor da MTMT (25,0 com DTR 18 %). Com o DTR como
+ critério principal os três perfis sairiam com a mesma cor. Por isso a **cor é o critério de corte**
+-e o `dtr_target` virou **teto** de segurança: HTST L\* ≤ 28 (clara, ≈ 203–205 °C), MTMT L\* ≤ 25
+-(média, ≈ 210 °C, calibrado na MTMT de 17/11/2026) e LTLT L\* ≤ 22 (escura, ≈ 214–216 °C), com
+-tetos de DTR 20 / 22 / 36 %. A cor só é aceita com DTR ≥ 10 %; para a cor clara chegar depois
+-disso o HTST desacelera para 6 °C/min após o FC. Os alvos ficam 3 L\* um do outro, bem acima da
+-variação do L\* do grão verde entre lotes (≈ 1). São valores da câmera (não Agtron), válidos só
+-com exposição, ganho, LED e ROI fixos; HTST e LTLT foram projetados pela relação L\*–BT e devem ser
+-conferidos nas torras de ensaio. Se a câmera falhar, a torra termina pelo teto de DTR (mais
+-escura que o alvo) ou pela BT máxima.
++e o `dtr_target` virou **teto** de segurança: HTST clara (dispara em L\* ≤ 29 para terminar perto
++de 28), MTMT L\* ≤ 25 (média, ≈ 210 °C, calibrado na MTMT de 17/11/2026) e LTLT L\* ≤ 22 (escura),
++com tetos de DTR 25 / 26 / 40 %. A cor só é aceita depois de um DTR mínimo (4 % no HTST, 10 % nos
++outros; ver abaixo), e o HTST desacelera para 6 °C/min após o FC. No HTST o L\* cai ~0,1 por segundo perto do FC
++(0,05–0,07 no MTMT e no LTLT), e a confirmação da cor (5 s no alvo, 3 leituras novas) leva ~10 s:
++o gatilho fica 1 L\* acima da cor final desejada. Na primeira HTST (17/11/2026 21:38) o grão
++chegou a L\* 28 a 199,75 °C, ~4 °C antes da relação L\*–BT do MTMT e do LTLT.
++
++**Fallback do FC logo acima do FC real de cada perfil: HTST 199, MTMT 199, LTLT 197 °C.** O FC
++acústico saiu a 191–198 °C, e o operador ouviu os primeiros estalos a 198 °C na HTST e perto de
++190 °C nas LTLT. Nas LTLT de 17/11 (20:31 e 21:09) e na HTST os estalos ficaram abaixo do ruído
++da sala e o FC veio do fallback antigo, a 202 °C (HTST) ou no fim da curva (LTLT, ~202 °C). Como o
++DTR mínimo do corte por cor conta a partir do FC, um fallback tardio atrasa o corte: na HTST ele
++segurou o corte por 42 s e o grão terminou em L\* 24 em vez de 28. Um fallback abaixo do FC real
++(195 °C foi testado) marcaria o FC antes dos estalos e tiraria a chance do microfone; logo acima,
++o microfone tem a janela do FC real e, se falhar, o atraso é de poucos segundos. Os tetos de DTR
++(25 / 26 / 40 %) não devem cortar antes da cor quando o FC é detectado cedo.
++
++**DTR mínimo do corte por cor por perfil** (`color_min_dtr`): 4 % no HTST, 10 % no MTMT e no
++LTLT. Na HTST de 17/11/2026 o grão já estava em L\* ~29–30 no FC real (198 °C); com 10 % de
++desenvolvimento ele chegaria a L\* ~25, a mesma cor da média. Para a cor clara, o HTST aceita o
++corte com 4 % (reaplicando a lógica ao log, com o FC a 198 °C: corte aos 347 s, L\* 28,1, DTR
++4,3 %). É um desenvolvimento curto, característico de torra clara de alta temperatura, e deve ser
++discutido na avaliação sensorial.
+ 
+ ## Segurança (RNF-03)
+ 
+diff --git a/docs/procedimentos.md b/docs/procedimentos.md
+index f1c53bf..2961c50 100644
+--- a/docs/procedimentos.md
++++ b/docs/procedimentos.md
+@@ -153,15 +153,16 @@ bancada (MTMT, 17/11/2026): IAE secagem 528, pirólise 90, torra 618 °C·s, MIA
+ médio após 60 s 0,90 °C; quase todo o IAE da secagem vem da descida da carga, limitada pela
+ câmara (≈ 0,9 °C/s com a resistência a 7–10 %).
+ 
+-Corte por cor: cada perfil termina na sua cor alvo, HTST clara (L\* ≤ 28), MTMT média (L\* ≤ 25) e
+-LTLT escura (L\* ≤ 22); o DTR do perfil é só teto (20 / 22 / 36 %). A cor só é aceita na
+-DEVELOPMENT, com DTR ≥ 10 %, 5 s acumulados no alvo e 3 leituras novas seguidas; o corte sai
+-~8–12 s depois de a tendência do L\* cruzar o alvo (≈ 0,5–1 L\* além dele). Projeção do simulador
+-(`simulate.py`, L\* = 25 − 0,5·(BT − 209) das torras de 17/11/2026): HTST corta aos ~377 s com DTR
+-~12 % e BT ~204 °C; MTMT aos ~475 s, ~210 °C; LTLT aos ~650 s com DTR ~25 % e ~216 °C. Nas torras
+-de ensaio de HTST e LTLT confira que o `drop` saiu `COLOR` e o `final_L` perto do alvo; se o HTST
+-cortar sempre exatamente com DTR 10 %, a cor clara chega antes do mínimo e o alvo de 28 precisa
+-baixar. Nos lotes, `drop = DTR` significa que a cor não foi atingida (câmera ou alvo): o
++Corte por cor: cada perfil termina na sua cor alvo, HTST clara (gatilho L\* ≤ 29, final ~28), MTMT
++média (L\* ≤ 25) e LTLT escura (L\* ≤ 22); o DTR do perfil é só teto (25 / 26 / 40 %) e o FC tem
++fallback a 199 / 199 / 197 °C. A cor só é aceita na
++DEVELOPMENT, com DTR ≥ 4 % (HTST) ou 10 % (MTMT e LTLT), 5 s acumulados no alvo e 3 leituras novas seguidas; o corte sai
++~8–12 s depois de a tendência do L\* cruzar o alvo (≈ 0,5–1 L\* além dele; no HTST, em que o L\*
++cai ~0,1/s, o gatilho fica 1 L\* acima da cor final). Na HTST de 17/11/2026 o grão chegou ao FC
++real (198 °C) com L\* ~29–30: reaplicando a lógica ao log com DTR mínimo de 4 %, o corte sai aos
++~347 s com L\* 28; com o FC por fallback (199 °C), por volta de L\* 27. Nas torras de ensaio
++confira que o `drop` saiu `COLOR` e o `final_L` perto do alvo; se o HTST cortar sempre
++exatamente no DTR mínimo, a cor clara chega antes dele e o mínimo ou o alvo precisam mudar. Nos lotes, `drop = DTR` significa que a cor não foi atingida (câmera ou alvo): o
+ `Corte por cor [%]` do `batch_stats.py` deve ficar em 100 % (ou `MAX_TEMP`, quando o grão não
+ chega à cor antes da BT máxima, como na LTLT de 17/11/2026 20:31). Variáveis de controle por lote:
+ - `L* do grão verde` (mediana de 15 a 45 s após a carga): controle da câmera. Deve variar pouco
+diff --git a/docs/rastreabilidade.md b/docs/rastreabilidade.md
+index b7eff94..d600109 100644
+--- a/docs/rastreabilidade.md
++++ b/docs/rastreabilidade.md
+@@ -46,9 +46,9 @@ Pontos para ajustar no TCC 2, sem mudar o escopo:
+ 6. **RF-05**: pede LAB e HSV. O firmware entrega os dois (H, S, V, L*, a*, b*).
+ 7. **Homologação do first crack** (seção 3.5.3): o texto do TCC 1 fala em armar a 190 °C e exigir
+    3 estalos em 10 s; após os ensaios (torra de 15/11/2026) o firmware arma a **185 °C** (com *latch*; era 190 °C até a LTLT de 17/11/2026, que perdeu um estalo a 189,75 °C)
+-   e exige **2 estalos em 20 s**, porque no início do FC os estalos vêm espaçados de 5 a 17 s. Atualizar a seção 3.5.3. Também há um *fallback* por temperatura (212 °C) ou fim da
++   e exige **2 estalos em 20 s**, porque no início do FC os estalos vêm espaçados de 5 a 17 s. Atualizar a seção 3.5.3. Também há um *fallback* por temperatura (HTST 199, MTMT 199, LTLT 197 °C desde 17/11/2026, logo acima do FC ouvido a 190–198 °C) ou fim da
+    curva, e ele é contado como falha de detecção na métrica c).
+-8. **Corte por cor**: a cor é o critério de fim de torra, com o DTR como teto: HTST clara (L\* ≤ 28), MTMT média (L\* ≤ 25, calibrado em 17/11/2026) e LTLT escura (L\* ≤ 22), por 5 s acumulados e 3 leituras seguidas, aceita a partir de DTR 10 %. Atualizar o texto que fixa o fim das três torras em 210 °C (Debona) e o papel do DTR,
++8. **Corte por cor**: a cor é o critério de fim de torra, com o DTR como teto: HTST clara (gatilho L\* ≤ 29, final ~28), MTMT média (L\* ≤ 25, calibrado em 17/11/2026) e LTLT escura (L\* ≤ 22), por 5 s acumulados e 3 leituras seguidas, aceita a partir de DTR 4 % no HTST e 10 % no MTMT e no LTLT. Atualizar o texto que fixa o fim das três torras em 210 °C (Debona) e o papel do DTR,
+    com o matiz só como alternativa. Descrever o tempo de permanência e o decaimento no TCC 2.
+ 9. **Aquisição de áudio**: a taxa efetiva do I2S-ADC é ~86,8 kHz (não 16 kHz) e a FFT usa 512 pontos
+    (~170 Hz/bin). Atualizar a seção do detector e justificar a escolha da taxa.
+diff --git a/firmware/lib/roaster_core/src/default_profiles.h b/firmware/lib/roaster_core/src/default_profiles.h
+index 2948c36..e5dfae3 100644
+--- a/firmware/lib/roaster_core/src/default_profiles.h
++++ b/firmware/lib/roaster_core/src/default_profiles.h
+@@ -13,7 +13,7 @@ inline Profile makeProfile(const char* name, const ProfilePoint* pts, size_t n)
+   return p;
+ }
+ 
+-// Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s), cor alvo CLARA. Curva parte da carga (180 °C), turning point 127 °C aos 60 s; FC esperado ~332 s / 199 °C. Após o FC a BT sobe só 6 °C/min para a cor clara chegar com DTR >= 10 %: corta com L* <= 28 (≈ 203-205 °C, DTR ~12 % projetado); DTR 20 % é só teto.
++// Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s), cor alvo CLARA. Curva parte da carga (180 °C), turning point 127 °C aos 60 s; FC esperado ~332 s / 199 °C. O grão chega ao FC (~198 °C) já perto da cor clara (L* ~29-30), então a cor é aceita com DTR >= 4 % e a BT sobe só 6 °C/min após o FC; dispara com L* <= 29 para terminar perto de L* 28 (o L* cai ~0,1/s no HTST e a confirmação leva ~10 s); DTR 25 % é só teto.
+ inline Profile profile_htst() {
+   static const ProfilePoint pts[] = {{0.000f, 180.000f}, {20.000f, 156.000f}, {40.000f, 136.000f}, {60.000f, 127.000f}, {85.000f, 135.000f}, {130.000f, 152.000f}, {210.000f, 174.000f}, {280.000f, 189.000f}, {332.000f, 199.000f}, {362.000f, 205.000f}};
+   Profile p = makeProfile("HTST", pts, 10);
+@@ -22,18 +22,19 @@ inline Profile profile_htst() {
+   p.fan_cool_pct = 100.000f;
+   p.dry_end_temp_c = 155.000f;
+   p.fc_arm_temp_c = 185.000f;
+-  p.fc_fallback_temp_c = 202.000f;
++  p.fc_fallback_temp_c = 199.000f;
+   p.dev_ror_c_per_min = 6.000f;
+-  p.dtr_target = 0.200f;
+-  p.drop_l_star = 28.000f;
++  p.dtr_target = 0.250f;
++  p.drop_l_star = 29.000f;
+   p.drop_hue_deg = 0.000f;
+   p.drop_color_hold_s = 5.000f;
+   p.drop_max_bt_c = 215.000f;
+   p.drop_color_decay = 1.000f;
++  p.color_min_dtr = 0.040f;
+   return p;
+ }
+ 
+-// Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min), cor alvo MÉDIA. Curva parte da carga (155 °C), turning point 110 °C aos 75 s; FC esperado ~394 s / 197 °C. Corta com L* <= 25 (≈ 210 °C, DTR ~18 % na torra de 17/11/2026); DTR 22 % é só teto.
++// Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min), cor alvo MÉDIA. Curva parte da carga (155 °C), turning point 110 °C aos 75 s; FC esperado ~394 s / 197 °C. Corta com L* <= 25 (≈ 210 °C, DTR ~18 % na torra de 17/11/2026); DTR 26 % é só teto.
+ inline Profile profile_mtmt() {
+   static const ProfilePoint pts[] = {{0.000f, 155.000f}, {20.000f, 136.000f}, {45.000f, 118.000f}, {75.000f, 110.000f}, {105.000f, 118.000f}, {150.000f, 134.000f}, {240.000f, 162.000f}, {330.000f, 184.000f}, {394.000f, 197.000f}, {424.000f, 202.000f}};
+   Profile p = makeProfile("MTMT", pts, 10);
+@@ -42,18 +43,19 @@ inline Profile profile_mtmt() {
+   p.fan_cool_pct = 100.000f;
+   p.dry_end_temp_c = 158.000f;
+   p.fc_arm_temp_c = 185.000f;
+-  p.fc_fallback_temp_c = 203.000f;
++  p.fc_fallback_temp_c = 199.000f;
+   p.dev_ror_c_per_min = 9.200f;
+-  p.dtr_target = 0.220f;
++  p.dtr_target = 0.260f;
+   p.drop_l_star = 25.000f;
+   p.drop_hue_deg = 0.000f;
+   p.drop_color_hold_s = 5.000f;
+   p.drop_max_bt_c = 218.000f;
+   p.drop_color_decay = 1.000f;
++  p.color_min_dtr = 0.100f;
+   return p;
+ }
+ 
+-// Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min), cor alvo ESCURA. Curva parte da carga (140 °C), turning point 105 °C aos 85 s; FC esperado ~468 s / 196 °C. Corta com L* <= 22 (≈ 214 °C, DTR ~30 % projetado); DTR 36 % é só teto.
++// Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min), cor alvo ESCURA. Curva parte da carga (140 °C), turning point 105 °C aos 85 s; FC esperado ~468 s / 196 °C. Corta com L* <= 22 (≈ 214 °C, DTR ~30 % projetado); DTR 40 % é só teto.
+ inline Profile profile_ltlt() {
+   static const ProfilePoint pts[] = {{0.000f, 140.000f}, {25.000f, 123.000f}, {55.000f, 109.000f}, {85.000f, 105.000f}, {120.000f, 113.000f}, {180.000f, 132.000f}, {270.000f, 157.000f}, {370.000f, 180.000f}, {468.000f, 196.000f}, {513.000f, 202.000f}};
+   Profile p = makeProfile("LTLT", pts, 10);
+@@ -62,14 +64,15 @@ inline Profile profile_ltlt() {
+   p.fan_cool_pct = 100.000f;
+   p.dry_end_temp_c = 160.000f;
+   p.fc_arm_temp_c = 185.000f;
+-  p.fc_fallback_temp_c = 205.000f;
++  p.fc_fallback_temp_c = 197.000f;
+   p.dev_ror_c_per_min = 6.200f;
+-  p.dtr_target = 0.360f;
++  p.dtr_target = 0.400f;
+   p.drop_l_star = 22.000f;
+   p.drop_hue_deg = 0.000f;
+   p.drop_color_hold_s = 5.000f;
+   p.drop_max_bt_c = 222.000f;
+   p.drop_color_decay = 1.000f;
++  p.color_min_dtr = 0.100f;
+   return p;
+ }
+ 
+diff --git a/firmware/lib/roaster_core/src/fsm.cpp b/firmware/lib/roaster_core/src/fsm.cpp
+index b46a41e..ecd13bc 100644
+--- a/firmware/lib/roaster_core/src/fsm.cpp
++++ b/firmware/lib/roaster_core/src/fsm.cpp
+@@ -201,7 +201,9 @@ FsmOutputs RoastFsm::step(const FsmInputs& in) {
+         // pode encerrar a torra depois de DTR >= color_min_dtr.
+         const float roast_t = in.t_s - t_charge_;
+         const float dtr_now = roast_t > 0.0f ? dev / roast_t : 0.0f;
+-        const bool color_drop = updateColorHold(in) && dtr_now >= cfg_.color_min_dtr;
++        const float min_dtr =
++            profile_.color_min_dtr >= 0.0f ? profile_.color_min_dtr : cfg_.color_min_dtr;
++        const bool color_drop = updateColorHold(in) && dtr_now >= min_dtr;
+         out.color_hold_s = color_hold_s_;
+         out.color_hits = color_hits_;
+ 
+diff --git a/firmware/lib/roaster_core/src/fsm.h b/firmware/lib/roaster_core/src/fsm.h
+index 52262af..b9c87dc 100644
+--- a/firmware/lib/roaster_core/src/fsm.h
++++ b/firmware/lib/roaster_core/src/fsm.h
+@@ -118,7 +118,8 @@ struct FsmConfig {
+   // Proteção contra corte precoce por cor (ensaio de 15/11/2026: sombra/reflexo de um
+   // quadro gerou DROP por COLOR 5 s após o FC, com DTR = 0,89 %):
+   uint8_t color_confirm_samples = 3;  // amostras de 1 Hz seguidas no alvo (fora zera)
+-  float color_min_dtr = 0.10f;        // DTR mínimo para aceitar o corte por cor
++  float color_min_dtr = 0.10f;        // DTR mínimo para aceitar o corte por cor (padrão;
++                                      // Profile::color_min_dtr >= 0 sobrepõe)
+ };
+ 
+ class RoastFsm {
+diff --git a/firmware/lib/roaster_core/src/profile.h b/firmware/lib/roaster_core/src/profile.h
+index c042af5..1afd829 100644
+--- a/firmware/lib/roaster_core/src/profile.h
++++ b/firmware/lib/roaster_core/src/profile.h
+@@ -31,6 +31,10 @@ struct Profile {
+   float drop_l_star = 0.0f;        // corta se CIE L* <= valor (0 desativa); principal
+   float drop_hue_deg = 0.0f;       // corta se matiz <= valor (0 desativa); fallback
+   float drop_color_hold_s = 5.0f;  // tempo acumulado no alvo exigido para cortar [s]
++  // DTR mínimo para aceitar o corte por cor neste perfil; < 0 usa FsmConfig::color_min_dtr.
++  // HTST clara: o grão já chega ao FC perto da cor alvo (L* ~29-30 a 198 °C em 17/11/2026),
++  // então 10 % de desenvolvimento a escureceria até L* ~25.
++  float color_min_dtr = -1.0f;
+   // Quanto do tempo acumulado se perde por segundo fora do alvo:
+   //   0 = zera no primeiro quadro fora (debounce estrito);
+   //   1 = decai 1 s por segundo fora (tolera o ±1,5 de L* dos grãos girando).
+diff --git a/firmware/test/test_closed_loop/test_main.cpp b/firmware/test/test_closed_loop/test_main.cpp
+index 78f8aee..f30f19f 100644
+--- a/firmware/test/test_closed_loop/test_main.cpp
++++ b/firmware/test/test_closed_loop/test_main.cpp
+@@ -137,8 +137,9 @@ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau
+       err_n++;
+     }
+ 
+-    // Estalos sintéticos: começam quando a BT passa de 200 °C, um a cada 2 s.
+-    if (cracks_audible && o.state == State::Maillard && bt >= 200.0f) {
++    // Estalos sintéticos: começam quando a BT passa de 190 °C (FC ouvido a 190-198 °C nas
++    // torras de 16 e 17/11/2026, antes do fallback de 195 °C), um a cada 2 s.
++    if (cracks_audible && o.state == State::Maillard && bt >= 190.0f) {
+       if (next_pop < 0.0f) next_pop = static_cast<float>(t);
+       if (static_cast<float>(t) >= next_pop) {
+         pops.add(static_cast<uint32_t>(t) * 1000u);
+diff --git a/firmware/test/test_fsm/test_main.cpp b/firmware/test/test_fsm/test_main.cpp
+index 521e4b3..2a221fd 100644
+--- a/firmware/test/test_fsm/test_main.cpp
++++ b/firmware/test/test_fsm/test_main.cpp
+@@ -74,7 +74,7 @@ void test_full_roast_with_acoustic_first_crack() {
+     h.in.pops_in_window = 0;
+     h.tick();
+   }
+-  h.in.bt_c = 196.0f;
++  h.in.bt_c = 192.0f;
+   h.in.pops_in_window = 1;
+   o = h.tick();
+   TEST_ASSERT_TRUE(o.crack_armed);
+@@ -85,14 +85,14 @@ void test_full_roast_with_acoustic_first_crack() {
+   TEST_ASSERT_TRUE(o.state == State::Development);
+   const float fc = o.fc_time_s;
+   TEST_ASSERT_FLOAT_WITHIN(1.0f, 382.0f, fc);
+-  TEST_ASSERT_EQUAL_FLOAT(196.0f, o.sp_c);  // SP re-ancorado na BT do FC
++  TEST_ASSERT_EQUAL_FLOAT(192.0f, o.sp_c);  // SP re-ancorado na BT do FC
+ 
+   // Após 60 s o SP subiu dev_ror (°C/min do perfil).
+   const Profile mt = profile_mtmt();
+   h.in.pops_in_window = 0;
+   for (int i = 0; i < 59; ++i) h.tick();
+   o = h.tick();
+-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 196.0f + mt.dev_ror_c_per_min, o.sp_c);
++  TEST_ASSERT_FLOAT_WITHIN(0.01f, 192.0f + mt.dev_ror_c_per_min, o.sp_c);
+ 
+   // Corte pelo DTR: t_dev = DTR * fc / (1 - DTR)
+   const float t_dev = mt.dtr_target * fc / (1.0f - mt.dtr_target);
+@@ -248,6 +248,7 @@ static Profile hueOnlyProfile() {
+   p.drop_hue_deg = 20.0f;
+   p.drop_color_hold_s = 0.0f;  // isola a confirmação por amostras consecutivas
+   p.drop_color_decay = 0.0f;
++  p.color_min_dtr = -1.0f;     // usa FsmConfig::color_min_dtr (testado abaixo)
+   return p;
+ }
+ 
+@@ -359,6 +360,24 @@ void test_color_min_dtr_lock() {
+   o = h2.tick();
+   TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
+   TEST_ASSERT_TRUE(o.dtr < 0.01f);
++
++  // O perfil sobrepõe o padrão da FSM (HTST clara: 4 %).
++  Harness h3;
++  Profile p3 = hueOnlyProfile();
++  p3.color_min_dtr = 0.04f;
++  h3.fsm.setProfile(p3);
++  toDevelopment(h3);
++  h3.in.color_valid = true;
++  h3.in.hue_deg = 10.0f;
++  ticks = 0;
++  while (h3.fsm.state() == State::Development && ticks < 200) {
++    o = h3.tick();
++    ticks++;
++  }
++  TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
++  TEST_ASSERT_TRUE(o.dtr >= 0.04f && o.dtr < 0.045f);
++  TEST_ASSERT_EQUAL_FLOAT(0.04f, profile_htst().color_min_dtr);
++  TEST_ASSERT_TRUE(profile_mtmt().color_min_dtr >= 0.10f && profile_ltlt().color_min_dtr >= 0.10f);
+ }
+ 
+ // Carga: o SP parte da BT medida (sem degrau) e converge para a curva com
+diff --git a/profiles/htst.json b/profiles/htst.json
+index 4f7c3ff..092f237 100644
+--- a/profiles/htst.json
++++ b/profiles/htst.json
+@@ -1,17 +1,18 @@
+ {
+   "name": "HTST",
+-  "description": "Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s), cor alvo CLARA. Curva parte da carga (180 °C), turning point 127 °C aos 60 s; FC esperado ~332 s / 199 °C. Após o FC a BT sobe só 6 °C/min para a cor clara chegar com DTR >= 10 %: corta com L* <= 28 (≈ 203-205 °C, DTR ~12 % projetado); DTR 20 % é só teto.",
++  "description": "Alta temperatura, curto tempo (Debona, 2021: 180 °C, 6 min 30 s), cor alvo CLARA. Curva parte da carga (180 °C), turning point 127 °C aos 60 s; FC esperado ~332 s / 199 °C. O grão chega ao FC (~198 °C) já perto da cor clara (L* ~29-30), então a cor é aceita com DTR >= 4 % e a BT sobe só 6 °C/min após o FC; dispara com L* <= 29 para terminar perto de L* 28 (o L* cai ~0,1/s no HTST e a confirmação leva ~10 s); DTR 25 % é só teto.",
+   "charge_temp_c": 180,
+   "fan_roast_pct": 90,
+   "fan_cool_pct": 100,
+   "dry_end_temp_c": 155,
+   "fc_arm_temp_c": 185,
+-  "fc_fallback_temp_c": 202,
++  "fc_fallback_temp_c": 199,
+   "dev_ror_c_per_min": 6.0,
+-  "dtr_target": 0.20,
+-  "drop_l_star": 28,
++  "dtr_target": 0.25,
++  "drop_l_star": 29,
+   "drop_hue_deg": 0,
+   "drop_color_hold_s": 5,
++  "color_min_dtr": 0.04,
+   "drop_color_decay": 1,
+   "drop_max_bt_c": 215,
+   "points": [[0, 180], [20, 156], [40, 136], [60, 127], [85, 135], [130, 152], [210, 174], [280, 189], [332, 199], [362, 205]]
+diff --git a/profiles/ltlt.json b/profiles/ltlt.json
+index 20c4994..59c8031 100644
+--- a/profiles/ltlt.json
++++ b/profiles/ltlt.json
+@@ -1,17 +1,18 @@
+ {
+   "name": "LTLT",
+-  "description": "Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min), cor alvo ESCURA. Curva parte da carga (140 °C), turning point 105 °C aos 85 s; FC esperado ~468 s / 196 °C. Corta com L* <= 22 (≈ 214 °C, DTR ~30 % projetado); DTR 36 % é só teto.",
++  "description": "Baixa temperatura, longo tempo (Debona, 2021: 120 °C, 10 min), cor alvo ESCURA. Curva parte da carga (140 °C), turning point 105 °C aos 85 s; FC esperado ~468 s / 196 °C. Corta com L* <= 22 (≈ 214 °C, DTR ~30 % projetado); DTR 40 % é só teto.",
+   "charge_temp_c": 140,
+   "fan_roast_pct": 80,
+   "fan_cool_pct": 100,
+   "dry_end_temp_c": 160,
+   "fc_arm_temp_c": 185,
+-  "fc_fallback_temp_c": 205,
++  "fc_fallback_temp_c": 197,
+   "dev_ror_c_per_min": 6.2,
+-  "dtr_target": 0.36,
++  "dtr_target": 0.40,
+   "drop_l_star": 22,
+   "drop_hue_deg": 0,
+   "drop_color_hold_s": 5,
++  "color_min_dtr": 0.10,
+   "drop_color_decay": 1,
+   "drop_max_bt_c": 222,
+   "points": [[0, 140], [25, 123], [55, 109], [85, 105], [120, 113], [180, 132], [270, 157], [370, 180], [468, 196], [513, 202]]
+diff --git a/profiles/mtmt.json b/profiles/mtmt.json
+index df18143..ab54bba 100644
+--- a/profiles/mtmt.json
++++ b/profiles/mtmt.json
+@@ -1,17 +1,18 @@
+ {
+   "name": "MTMT",
+-  "description": "Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min), cor alvo MÉDIA. Curva parte da carga (155 °C), turning point 110 °C aos 75 s; FC esperado ~394 s / 197 °C. Corta com L* <= 25 (≈ 210 °C, DTR ~18 % na torra de 17/11/2026); DTR 22 % é só teto.",
++  "description": "Média temperatura, médio tempo (Debona, 2021: 140 °C, 8 min), cor alvo MÉDIA. Curva parte da carga (155 °C), turning point 110 °C aos 75 s; FC esperado ~394 s / 197 °C. Corta com L* <= 25 (≈ 210 °C, DTR ~18 % na torra de 17/11/2026); DTR 26 % é só teto.",
+   "charge_temp_c": 155,
+   "fan_roast_pct": 85,
+   "fan_cool_pct": 100,
+   "dry_end_temp_c": 158,
+   "fc_arm_temp_c": 185,
+-  "fc_fallback_temp_c": 203,
++  "fc_fallback_temp_c": 199,
+   "dev_ror_c_per_min": 9.2,
+-  "dtr_target": 0.22,
++  "dtr_target": 0.26,
+   "drop_l_star": 25,
+   "drop_hue_deg": 0,
+   "drop_color_hold_s": 5,
++  "color_min_dtr": 0.10,
+   "drop_color_decay": 1,
+   "drop_max_bt_c": 218,
+   "points": [[0, 155], [20, 136], [45, 118], [75, 110], [105, 118], [150, 134], [240, 162], [330, 184], [394, 197], [424, 202]]
+diff --git a/tools/gen_profiles.py b/tools/gen_profiles.py
+index 83e4b18..aad95f7 100644
+--- a/tools/gen_profiles.py
++++ b/tools/gen_profiles.py
+@@ -25,6 +25,7 @@ FIELDS = [
+     "charge_temp_c", "fan_roast_pct", "fan_cool_pct", "dry_end_temp_c",
+     "fc_arm_temp_c", "fc_fallback_temp_c", "dev_ror_c_per_min", "dtr_target",
+     "drop_l_star", "drop_hue_deg", "drop_color_hold_s", "drop_max_bt_c", "drop_color_decay",
++    "color_min_dtr",
+ ]
+ 
+ 
+@@ -63,6 +64,8 @@ def validate(p: dict, src: str = "") -> None:
+         fail("fc_fallback_temp_c deve ser >= fc_arm_temp_c")
+     if not 0 <= p["drop_l_star"] < 100:
+         fail("drop_l_star deve estar entre 0 (desativado) e 100")
++    if not 0 <= p["color_min_dtr"] < p["dtr_target"]:
++        fail("color_min_dtr deve estar entre 0 e dtr_target")
+     if p["drop_color_hold_s"] < 0:
+         fail("drop_color_hold_s não pode ser negativo")
+     # A curva descreve a torra inteira, a partir da carga: o primeiro ponto é a temperatura
+diff --git a/tools/roast_common.py b/tools/roast_common.py
+index bd79c70..cc17404 100644
+--- a/tools/roast_common.py
++++ b/tools/roast_common.py
+@@ -222,7 +222,8 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
+                    fc_temp: float = 200.0, charge_temp: float | None = None, settle_s: float = 60.0,
+                    use_ff: bool = True, t_max: float = 1800.0, noise_c: float = 0.25,
+                    seed: int = 1, bean_sink: float = 90.0, charge_tau_s: float = 20.0,
+-                   l_noise: float = 0.4, color_samples: int = 5, color_min_dtr: float = 0.10) -> SimResult:
++                   l_noise: float = 0.4, color_samples: int = 5,
++                   color_min_dtr: float | None = None) -> SimResult:
+     """Simula do CHARGE até o DROP. O FC é marcado quando a BT cruza fc_temp.
+ 
+     Espelha o firmware: a leitura parte da temperatura de carga (padrão: charge_temp_c
+@@ -245,6 +246,8 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
+     dtr_target = profile["dtr_target"]
+     max_bt = profile["drop_max_bt_c"]
+     l_target = profile.get("drop_l_star", 0.0)
++    if color_min_dtr is None:
++        color_min_dtr = profile.get("color_min_dtr", 0.10)
+     t_fc = bt_fc = None
+     drop = None
+     drop_reason = "DTR"
+@@ -255,8 +258,8 @@ def simulate_roast(profile: dict, plant: Fopdt, model: Fopdt, gains: Gains,
+         bt = pl.temp + (rng.normal(0.0, noise_c) if noise_c > 0 else 0.0)
+         if noise_c > 0:
+             bt = round(bt / 0.25) * 0.25
+-        if t_fc is None and bt >= fc_temp:
+-            t_fc, bt_fc = t, bt
++        if t_fc is None and bt >= min(fc_temp, profile.get("fc_fallback_temp_c", fc_temp)):
++            t_fc, bt_fc = t, bt  # FC acústico em fc_temp ou fallback por temperatura do perfil
+         if t_fc is None:
+             sp, slope = profile_setpoint(pts, t)
+             if charge_tau_s > 0 and t < 8 * charge_tau_s:
+diff --git a/tools/simulate.py b/tools/simulate.py
+index bf842d0..617fdb6 100644
+--- a/tools/simulate.py
++++ b/tools/simulate.py
+@@ -77,7 +77,8 @@ def main(argv: list[str] | None = None) -> int:
+                     help="modelo usado pelo controlador (padrão: igual à planta)")
+     ap.add_argument("--gains", nargs=3, type=float, metavar=("KP", "KI", "KD"),
+                     help="ganhos do PID (padrão: SIMC do modelo)")
+-    ap.add_argument("--fc-temp", type=float, default=200.0, help="BT em que o FC 'acontece'")
++    ap.add_argument("--fc-temp", type=float, default=194.0,
++                    help="BT em que o FC 'acontece' (190-198 °C nos ensaios; o fallback do perfil limita)")
+     ap.add_argument("--seed", type=int, default=1)
+     ap.add_argument("--out", type=Path)
+     ap.add_argument("--plot", action="store_true")
+diff --git a/tools/tests/test_analysis.py b/tools/tests/test_analysis.py
+index 3a73b34..ef01d59 100644
+--- a/tools/tests/test_analysis.py
++++ b/tools/tests/test_analysis.py
+@@ -139,4 +139,4 @@ def test_color_targets_light_medium_dark_and_cut_by_color():
+     for p in prof.values():
+         r = simulate_roast(p, m, m, tune(m, "simc"), fc_temp=199.0)
+         assert r.drop_reason == "COLOR", p["name"]
+-        assert 0.10 <= r.dtr < p["dtr_target"], p["name"]
++        assert p["color_min_dtr"] <= r.dtr < p["dtr_target"], p["name"]
+diff --git a/tools/tests/test_identify_tune.py b/tools/tests/test_identify_tune.py
+index 3fce52b..6ef514e 100644
+--- a/tools/tests/test_identify_tune.py
++++ b/tools/tests/test_identify_tune.py
+@@ -74,7 +74,8 @@ def test_simulated_roast_meets_rnf01_with_simc_and_feedforward():
+ 
+     prof = json.loads((Path(__file__).resolve().parents[2] / "profiles" / "mtmt.json").read_text())
+     m = Fopdt(2.6, 90.0, 8.0)
+-    prof = {**prof, "drop_l_star": 0}  # só o DTR: o corte por cor é testado em test_analysis
++    # Só o DTR: o corte por cor é testado em test_analysis e a BT máxima não deve interferir.
++    prof = {**prof, "drop_l_star": 0, "drop_max_bt_c": 250}
+     r = simulate_roast(prof, m, m, tune(m, "simc"))
+     assert r.mean_abs_err <= 1.5
+     assert r.dtr == pytest.approx(prof["dtr_target"], abs=0.01)

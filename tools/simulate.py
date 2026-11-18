@@ -77,7 +77,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="modelo usado pelo controlador (padrão: igual à planta)")
     ap.add_argument("--gains", nargs=3, type=float, metavar=("KP", "KI", "KD"),
                     help="ganhos do PID (padrão: SIMC do modelo)")
-    ap.add_argument("--fc-temp", type=float, default=200.0, help="BT em que o FC 'acontece'")
+    ap.add_argument("--fc-temp", type=float, default=194.0,
+                    help="BT em que o FC 'acontece' (190-198 °C nos ensaios; o fallback do perfil limita)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--plot", action="store_true")

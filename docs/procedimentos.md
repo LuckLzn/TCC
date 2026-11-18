@@ -153,15 +153,16 @@ bancada (MTMT, 17/11/2026): IAE secagem 528, pirólise 90, torra 618 °C·s, MIA
 médio após 60 s 0,90 °C; quase todo o IAE da secagem vem da descida da carga, limitada pela
 câmara (≈ 0,9 °C/s com a resistência a 7–10 %).
 
-Corte por cor: cada perfil termina na sua cor alvo, HTST clara (L\* ≤ 28), MTMT média (L\* ≤ 25) e
-LTLT escura (L\* ≤ 22); o DTR do perfil é só teto (20 / 22 / 36 %). A cor só é aceita na
-DEVELOPMENT, com DTR ≥ 10 %, 5 s acumulados no alvo e 3 leituras novas seguidas; o corte sai
-~8–12 s depois de a tendência do L\* cruzar o alvo (≈ 0,5–1 L\* além dele). Projeção do simulador
-(`simulate.py`, L\* = 25 − 0,5·(BT − 209) das torras de 17/11/2026): HTST corta aos ~377 s com DTR
-~12 % e BT ~204 °C; MTMT aos ~475 s, ~210 °C; LTLT aos ~650 s com DTR ~25 % e ~216 °C. Nas torras
-de ensaio de HTST e LTLT confira que o `drop` saiu `COLOR` e o `final_L` perto do alvo; se o HTST
-cortar sempre exatamente com DTR 10 %, a cor clara chega antes do mínimo e o alvo de 28 precisa
-baixar. Nos lotes, `drop = DTR` significa que a cor não foi atingida (câmera ou alvo): o
+Corte por cor: cada perfil termina na sua cor alvo, HTST clara (gatilho L\* ≤ 29, final ~28), MTMT
+média (L\* ≤ 25) e LTLT escura (L\* ≤ 22); o DTR do perfil é só teto (25 / 26 / 40 %) e o FC tem
+fallback a 199 / 199 / 197 °C. A cor só é aceita na
+DEVELOPMENT, com DTR ≥ 4 % (HTST) ou 10 % (MTMT e LTLT), 5 s acumulados no alvo e 3 leituras novas seguidas; o corte sai
+~8–12 s depois de a tendência do L\* cruzar o alvo (≈ 0,5–1 L\* além dele; no HTST, em que o L\*
+cai ~0,1/s, o gatilho fica 1 L\* acima da cor final). Na HTST de 17/11/2026 o grão chegou ao FC
+real (198 °C) com L\* ~29–30: reaplicando a lógica ao log com DTR mínimo de 4 %, o corte sai aos
+~347 s com L\* 28; com o FC por fallback (199 °C), por volta de L\* 27. Nas torras de ensaio
+confira que o `drop` saiu `COLOR` e o `final_L` perto do alvo; se o HTST cortar sempre
+exatamente no DTR mínimo, a cor clara chega antes dele e o mínimo ou o alvo precisam mudar. Nos lotes, `drop = DTR` significa que a cor não foi atingida (câmera ou alvo): o
 `Corte por cor [%]` do `batch_stats.py` deve ficar em 100 % (ou `MAX_TEMP`, quando o grão não
 chega à cor antes da BT máxima, como na LTLT de 17/11/2026 20:31). Variáveis de controle por lote:
 - `L* do grão verde` (mediana de 15 a 45 s após a carga): controle da câmera. Deve variar pouco

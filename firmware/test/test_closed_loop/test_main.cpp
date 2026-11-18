@@ -137,8 +137,9 @@ static RunResult runRoast(const Profile& profile, float plant_k, float plant_tau
       err_n++;
     }
 
-    // Estalos sintéticos: começam quando a BT passa de 200 °C, um a cada 2 s.
-    if (cracks_audible && o.state == State::Maillard && bt >= 200.0f) {
+    // Estalos sintéticos: começam quando a BT passa de 190 °C (FC ouvido a 190-198 °C nas
+    // torras de 16 e 17/11/2026, antes do fallback de 195 °C), um a cada 2 s.
+    if (cracks_audible && o.state == State::Maillard && bt >= 190.0f) {
       if (next_pop < 0.0f) next_pop = static_cast<float>(t);
       if (static_cast<float>(t) >= next_pop) {
         pops.add(static_cast<uint32_t>(t) * 1000u);

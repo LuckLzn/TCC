@@ -74,7 +74,7 @@ void test_full_roast_with_acoustic_first_crack() {
     h.in.pops_in_window = 0;
     h.tick();
   }
-  h.in.bt_c = 196.0f;
+  h.in.bt_c = 192.0f;
   h.in.pops_in_window = 1;
   o = h.tick();
   TEST_ASSERT_TRUE(o.crack_armed);
@@ -85,14 +85,14 @@ void test_full_roast_with_acoustic_first_crack() {
   TEST_ASSERT_TRUE(o.state == State::Development);
   const float fc = o.fc_time_s;
   TEST_ASSERT_FLOAT_WITHIN(1.0f, 382.0f, fc);
-  TEST_ASSERT_EQUAL_FLOAT(196.0f, o.sp_c);  // SP re-ancorado na BT do FC
+  TEST_ASSERT_EQUAL_FLOAT(192.0f, o.sp_c);  // SP re-ancorado na BT do FC
 
   // Após 60 s o SP subiu dev_ror (°C/min do perfil).
   const Profile mt = profile_mtmt();
   h.in.pops_in_window = 0;
   for (int i = 0; i < 59; ++i) h.tick();
   o = h.tick();
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 196.0f + mt.dev_ror_c_per_min, o.sp_c);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 192.0f + mt.dev_ror_c_per_min, o.sp_c);
 
   // Corte pelo DTR: t_dev = DTR * fc / (1 - DTR)
   const float t_dev = mt.dtr_target * fc / (1.0f - mt.dtr_target);
@@ -248,6 +248,7 @@ static Profile hueOnlyProfile() {
   p.drop_hue_deg = 20.0f;
   p.drop_color_hold_s = 0.0f;  // isola a confirmação por amostras consecutivas
   p.drop_color_decay = 0.0f;
+  p.color_min_dtr = -1.0f;     // usa FsmConfig::color_min_dtr (testado abaixo)
   return p;
 }
 
@@ -359,6 +360,24 @@ void test_color_min_dtr_lock() {
   o = h2.tick();
   TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
   TEST_ASSERT_TRUE(o.dtr < 0.01f);
+
+  // O perfil sobrepõe o padrão da FSM (HTST clara: 4 %).
+  Harness h3;
+  Profile p3 = hueOnlyProfile();
+  p3.color_min_dtr = 0.04f;
+  h3.fsm.setProfile(p3);
+  toDevelopment(h3);
+  h3.in.color_valid = true;
+  h3.in.hue_deg = 10.0f;
+  ticks = 0;
+  while (h3.fsm.state() == State::Development && ticks < 200) {
+    o = h3.tick();
+    ticks++;
+  }
+  TEST_ASSERT_TRUE(o.drop_reason == DropReason::Color);
+  TEST_ASSERT_TRUE(o.dtr >= 0.04f && o.dtr < 0.045f);
+  TEST_ASSERT_EQUAL_FLOAT(0.04f, profile_htst().color_min_dtr);
+  TEST_ASSERT_TRUE(profile_mtmt().color_min_dtr >= 0.10f && profile_ltlt().color_min_dtr >= 0.10f);
 }
 
 // Carga: o SP parte da BT medida (sem degrau) e converge para a curva com
