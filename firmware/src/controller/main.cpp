@@ -11,6 +11,15 @@
 #include <Arduino.h>
 #include <esp_task_wdt.h>
 
+#ifndef CAM_ESPNOW
+#define CAM_ESPNOW 1  // 1 = também recebe a linha $CAM por ESP-NOW
+#endif
+#if CAM_ESPNOW
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#endif
+
 #include "audio.h"
 #include "cam_link.h"
 #include "commands.h"
@@ -66,6 +75,11 @@ uint32_t g_cam_rx_ms = 0;     // última linha $CAM íntegra (enlace vivo)
 uint32_t g_cam_good_ms = 0;   // última leitura válida
 uint32_t g_cam_lines = 0, g_cam_bad = 0;
 uint32_t g_cam_resets = 0;  // millis() da câmera voltou para trás: ela reiniciou
+uint32_t g_cam_new_uart = 0, g_cam_new_now = 0;  // linhas aceitas 1ª vez por cada caminho
+bool g_now_ok = false;
+struct NowLine { char s[160]; };
+QueueHandle_t g_now_q;  // linhas $CAM do ESP-NOW: callback do Wi-Fi -> camRxTask
+
 char g_cam_boot[64] = "";   // última linha "# cam boot ..." (motivo do reinício)
 char g_cam_info[120] = "";  // última linha "#..." enviada pela câmera (resposta a INFO)
 
@@ -458,37 +472,71 @@ void audioTask(void*) {
 // ---------------------------------------------------------------------------
 // CamRxTask — Core 0
 // ---------------------------------------------------------------------------
+constexpr uint8_t kEspNowChannel = 1;  // o mesmo da câmera
+
+// A mesma linha chega pela UART e pelo ESP-NOW: a segunda cópia (mesmo cam_ms) é
+// descartada, e os contadores dizem qual caminho entregou primeiro.
+void ingestCamLine(const char* line, size_t n, bool via_now) {
+  CamSample s;
+  if (parseCamLine(line, s)) {
+    Lock l;
+    if (g_cam_lines > 0 && s.cam_ms <= g_cam_raw.cam_ms && g_cam_raw.cam_ms - s.cam_ms < 2000u)
+      return;  // cópia de uma janela já recebida
+    const uint32_t t = millis();
+    if (g_cam_lines > 0 && s.cam_ms + 2000u < g_cam_raw.cam_ms) g_cam_resets++;
+    g_cam_raw = s;
+    g_cam_rx_ms = t;
+    if (s.fresh(cfg::kCamMinValidFrac)) {  // janela vazia (frame_nok) mantém a anterior
+      g_cam = s;
+      g_cam_good_ms = t;
+    }
+    g_cam_lines++;
+    if (via_now) g_cam_new_now++; else g_cam_new_uart++;
+  } else if (!via_now && n > 0 && line[0] == '$') {
+    Lock l;
+    g_cam_bad++;
+  } else if (!via_now && n > 0 && line[0] == '#') {
+    Lock l;
+    if (!strncmp(line, "# cam boot", 10))
+      strncpy(g_cam_boot, line, sizeof(g_cam_boot) - 1);
+    else
+      strncpy(g_cam_info, line, sizeof(g_cam_info) - 1);
+  }
+}
+
+#if CAM_ESPNOW
+void onEspNowRecv(const uint8_t*, const uint8_t* data, int len) {
+  if (len <= 0 || len >= static_cast<int>(sizeof(NowLine::s))) return;
+  NowLine m;
+  memcpy(m.s, data, len);
+  m.s[len] = '\0';
+  xQueueSend(g_now_q, &m, 0);  // callback do Wi-Fi: só enfileira
+}
+
+bool espNowBegin() {
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect();
+  esp_wifi_set_ps(WIFI_PS_NONE);  // sem modem sleep: não perde pacote
+  esp_wifi_set_channel(kEspNowChannel, WIFI_SECOND_CHAN_NONE);
+  if (esp_now_init() != ESP_OK) return false;
+  return esp_now_register_recv_cb(onEspNowRecv) == ESP_OK;
+}
+#endif
+
 void camRxTask(void*) {
   Serial2.begin(cfg::kCamBaud, SERIAL_8N1, pins::kCamRx, pins::kCamTx);
-  char line[160];
+
+  static char line[160];
+  #if CAM_ESPNOW
+    static NowLine m;
+  #endif
   size_t n = 0;
   for (;;) {
     while (Serial2.available()) {
       const char ch = static_cast<char>(Serial2.read());
       if (ch == '\n') {
         line[n] = '\0';
-        CamSample s;
-        if (parseCamLine(line, s)) {
-          Lock l;
-          const uint32_t t = millis();
-          if (g_cam_lines > 0 && s.cam_ms + 2000u < g_cam_raw.cam_ms) g_cam_resets++;
-          g_cam_raw = s;
-          g_cam_rx_ms = t;
-          if (s.fresh(cfg::kCamMinValidFrac)) {  // janela vazia (frame_nok) mantém a anterior
-            g_cam = s;
-            g_cam_good_ms = t;
-          }
-          g_cam_lines++;
-        } else if (n > 0 && line[0] == '$') {
-          Lock l;
-          g_cam_bad++;
-        } else if (n > 0 && line[0] == '#') {
-          Lock l;
-          if (!strncmp(line, "# cam boot", 10))
-            strncpy(g_cam_boot, line, sizeof(g_cam_boot) - 1);
-          else
-            strncpy(g_cam_info, line, sizeof(g_cam_info) - 1);
-        }
+        ingestCamLine(line, n, false);
         n = 0;
       } else if (n < sizeof(line) - 1) {
         line[n++] = ch;
@@ -496,6 +544,9 @@ void camRxTask(void*) {
         n = 0;  // linha longa demais: descarta
       }
     }
+#if CAM_ESPNOW
+    while (xQueueReceive(g_now_q, &m, 0) == pdTRUE) ingestCamLine(m.s, strlen(m.s), true);
+#endif
     vTaskDelay(pdMS_TO_TICKS(10));
   }
 }
@@ -525,7 +576,7 @@ void printLogLine(const Telemetry& t) {
 void printStatus() {
   Settings s;
   Telemetry t;
-  uint32_t lines, bad;
+  uint32_t lines, bad, new_uart, new_now;
   char info[sizeof(g_cam_info)];
   char boot[sizeof(g_cam_boot)];
   uint32_t resets;
@@ -536,6 +587,8 @@ void printStatus() {
     lines = g_cam_lines;
     bad = g_cam_bad;
     resets = g_cam_resets;
+    new_uart = g_cam_new_uart;
+    new_now = g_cam_new_now;
     memcpy(info, g_cam_info, sizeof(info));
     memcpy(boot, g_cam_boot, sizeof(boot));
   }
@@ -560,6 +613,9 @@ void printStatus() {
       s.artisan_mode ? "ARTISAN" : "LOG");
   Serial.printf("# camera reinicios=%lu %s\n", static_cast<unsigned long>(resets),
                 boot[0] ? boot : "");
+  Serial.printf("# camera enlaces: espnow=%s | janelas novas pela UART=%lu, so pelo ESP-NOW=%lu\n",
+              g_now_ok ? "ok" : "off", static_cast<unsigned long>(new_uart),
+              static_cast<unsigned long>(new_now));
   if (info[0]) Serial.println(info);
 }
 
@@ -713,7 +769,11 @@ void setup() {
   g_mtx = xSemaphoreCreateMutex();
   g_cmd_q = xQueueCreate(16, sizeof(Command));
   g_pop_q = xQueueCreate(32, sizeof(uint32_t));
+  g_now_q = xQueueCreate(8, sizeof(NowLine));
 
+  #if CAM_ESPNOW
+    g_now_ok = espNowBegin();
+  #endif
   settings::load(g_settings);
 
   g_tc.begin();
@@ -726,7 +786,7 @@ void setup() {
   xTaskCreatePinnedToCore(controlTask, "control", 6144, nullptr, 5, nullptr, cfg::kCoreControl);
   xTaskCreatePinnedToCore(commTask, "comm", 4096, nullptr, 2, nullptr, cfg::kCoreControl);
   xTaskCreatePinnedToCore(audioTask, "audio", 4096, nullptr, 4, nullptr, cfg::kCoreDsp);
-  xTaskCreatePinnedToCore(camRxTask, "camrx", 3072, nullptr, 3, nullptr, cfg::kCoreDsp);
+  xTaskCreatePinnedToCore(camRxTask, "camrx", 6144, nullptr, 3, nullptr, cfg::kCoreDsp);
 
   if (!g_settings.artisan_mode) {
     Serial.println("# Torrador multissensorial - controlador pronto. HELP para comandos.");

@@ -31,7 +31,7 @@ constexpr uint8_t kLed = 2;     // LED azul da placa
 
 namespace cfg {
 constexpr uint32_t kSerialBaud = 115200;
-constexpr uint32_t kCamBaud = 115200;
+constexpr uint32_t kCamBaud = 57600;
 
 // Malha de controle (RNF-02)
 constexpr uint32_t kControlPeriodMs = 1000;

@@ -56,11 +56,22 @@
 #include "cam_tuner_ui.h"
 #endif
 
+#ifndef CAM_ESPNOW
+#define CAM_ESPNOW 1  // 1 = envia a linha $CAM também por ESP-NOW
+#endif
+
+#if CAM_ESPNOW
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#endif
+
 using namespace roaster;
 
 namespace {
 
 constexpr uint32_t kWindowMs = 1000;  // uma leitura consolidada por ciclo da ControlTask
+constexpr uint32_t kUartBaud = 57600;  // igual a cfg::kCamBaud do controlador
 // Quadro só entra na janela com esta fração de pixels úteis na ROI
 // (mesmo limiar de cfg::kCamMinValidFrac no controlador).
 constexpr float kMinFrameValidFrac = 0.2f;
@@ -332,6 +343,41 @@ bool measureFrame(float& r, float& g, float& b, float& valid_frac) {
   return ok;
 }
 
+// ------------------------------------------ envio redundante (UART + ESP-NOW)
+constexpr uint8_t kEspNowChannel = 1;     // o mesmo do controlador e do AP do webview
+constexpr uint32_t kResendDelayMs = 300;  // repete a linha depois deste tempo (0 = desliga)
+char g_last_line[160];
+size_t g_last_len = 0;
+uint32_t g_resend_at_ms = 0;
+
+#if CAM_ESPNOW
+const uint8_t kBroadcast[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+bool g_espnow_ok = false;
+
+void espNowBegin() {
+#if !CAM_WIFI_DEBUG
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect();
+#endif
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);  // bancada: menos pico de corrente e EMI
+  esp_wifi_set_channel(kEspNowChannel, WIFI_SECOND_CHAN_NONE);
+  if (esp_now_init() != ESP_OK) return;
+  esp_now_peer_info_t peer = {};
+  memcpy(peer.peer_addr, kBroadcast, 6);
+  peer.channel = 0;  // canal atual
+  peer.encrypt = false;
+  peer.ifidx = CAM_WIFI_DEBUG ? WIFI_IF_AP : WIFI_IF_STA;
+  g_espnow_ok = esp_now_add_peer(&peer) == ESP_OK;
+}
+#endif
+
+void sendLine(const char* line, size_t len) {
+  Serial.write(reinterpret_cast<const uint8_t*>(line), len);
+#if CAM_ESPNOW
+  if (g_espnow_ok) esp_now_send(kBroadcast, reinterpret_cast<const uint8_t*>(line), len);
+#endif
+}
+
 // Fecha a janela de 1 s: HSV/LAB calculados uma única vez a partir da média
 // (aparada) dos quadros válidos, envia a linha $CAM e zera os acumuladores.
 // Janela vazia repete a última cor válida com n_ok = 0 e frac_valida = 0.
@@ -359,7 +405,13 @@ void publishWindow(uint32_t now) {
   g_window.reset();
   g_win_captured = 0;
   char buf[160];
-  if (formatCamLine(s, buf, sizeof(buf))) Serial.print(buf);
+  const size_t len = formatCamLine(s, buf, sizeof(buf));
+  if (len) {
+    sendLine(buf, len);
+    memcpy(g_last_line, buf, len + 1);
+    g_last_len = len;
+    g_resend_at_ms = millis() + kResendDelayMs;
+  }
 }
 
 // -------------------------------------------------------------------- UART
@@ -598,7 +650,7 @@ static const char* resetReasonName(esp_reset_reason_t r) {
 }
 
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(kUartBaud);
   // O controlador guarda esta linha e mostra no STATUS: BROWNOUT indica queda da
   // alimentação de 5 V (ex.: partida do soprador), não problema de configuração.
   const esp_reset_reason_t rr = esp_reset_reason();
@@ -621,8 +673,11 @@ void setup() {
   if (paramVal("aec")) autoThenLock();
 
 #if CAM_WIFI_DEBUG
-  WiFi.softAP("torrador-cam", "torrador123");
+  WiFi.softAP("torrador-cam", "torrador123", kEspNowChannel);
   startTunerServer();
+#endif
+#if CAM_ESPNOW
+  espNowBegin();
 #endif
   printInfo();
   g_window.reset();
@@ -638,6 +693,10 @@ void loop() {
     g_win_start_ms += kWindowMs;  // cadência fixa de 1 Hz, sem acumular atraso
     // Bloqueio longo (ex.: LOCK leva 3 s): ressincroniza em vez de disparar janelas vazias.
     if (now - g_win_start_ms >= kWindowMs) g_win_start_ms = now;
+  }
+  if (kResendDelayMs && g_last_len && static_cast<int32_t>(millis() - g_resend_at_ms) >= 0) {
+    sendLine(g_last_line, g_last_len);
+    g_last_len = 0;  // uma repetição por linha
   }
   float r, g, b, vf;
   if (measureFrame(r, g, b, vf) && vf >= kMinFrameValidFrac) g_window.add(r, g, b, vf);
