@@ -22,6 +22,8 @@ Saída (pasta resultados/ dentro de Torras_Oficiais/):
     snr_<PERFIL>.png          SNR do detector de crack de cada torra, limiar e janela armada
     cor_<PERFIL>.png          evolução cromática (L* e matiz H) das torras do perfil + alvo de corte
     cor_media_perfis.png      média ± 1σ de L* e H de cada perfil x alvo de L* de cada perfil
+    potencia_<PERFIL>.png     potência da resistência de cada lote + média do perfil
+    potencia_media_perfis.png média ± 1σ da potência de cada perfil
     tabela_resultados.md      tabela por lote e estatística por perfil (μ, σ, CV)
     lotes.csv                 todas as métricas, uma linha por torra
     estatisticas.csv          μ, σ, CV por perfil e métrica
@@ -62,7 +64,7 @@ from roast_common import LOG_COLUMNS, describe, parse_log_line  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 # Torras oficiais: ..\data\py_monitor_log\Torras_Oficiais\{HTST,MTMT,LTLT}\ (relativo a tools/)
-BASE_PADRAO = HERE.parent / "data" / "py_monitor_log" / "Torras_Oficiais"
+BASE_PADRAO = HERE.parent / "data" / "2. Oficial Roasting"
 PERFIS = ["HTST", "MTMT", "LTLT"]
 COR_PERFIL = {"HTST": "#e67e22", "MTMT": "#2980b9", "LTLT": "#27ae60"}
 COR_ALVO = {"HTST": "clara", "MTMT": "média", "LTLT": "escura"}
@@ -87,6 +89,8 @@ METRICAS = [
     ("dtr", "DTR"),
     ("final_L", "L* final"),
     ("final_hue", "Matiz final H [°]"),
+    ("u_preaq_pct", "Potência no fim do pré-aquecimento [%]"),
+    ("u_maillard_pct", "Potência média na Maillard (DRY_END→FC) [%]"),
     ("t_arme_s", "Arme do detector acústico [s]"),
     ("bt_arme_c", "BT no arme [°C]"),
     ("fc_apos_arme_s", "FC após o arme [s]"),
@@ -490,6 +494,65 @@ def plot_cor_medias(por_perfil: dict[str, list[dict]], alvos_l: dict, out: Path)
     plt.close(fig)
 
 
+def plot_pot_perfil(perfil: str, torras: list[dict], out: Path) -> None:
+    """Potência aplicada à resistência [%] de cada lote, com a média do perfil."""
+    fig, ax = plt.subplots(figsize=(11, 5.5))
+    cmap = plt.get_cmap("tab10")
+    grade = np.arange(0.0, max(r["t_fim"] for r in torras) + 1.0, 1.0)
+    for i, r in enumerate(torras):
+        cor = cmap(i % 10)
+        df, res = r["df"], r["res"]
+        t = df["t"].to_numpy(dtype=float) - r["t_charge"]
+        y = df["heater"].to_numpy(dtype=float)
+        m = (t >= 0) & (t <= r["t_fim"])
+        ax.plot(t[m], y[m], color=cor, lw=1.0, alpha=0.8, label=r["nome"])
+        if res.get("fc_time_s") is not None:
+            ac = res.get("fc_source") == "acustico"
+            ax.plot(res["fc_time_s"], np.interp(res["fc_time_s"], t[m], y[m]), "^", color=cor,
+                    ms=8, mfc=cor if ac else "white")
+        if res.get("drop_time_s"):
+            ax.plot(res["drop_time_s"], np.interp(res["drop_time_s"], t[m], y[m]), "x", color=cor,
+                    ms=8, mew=2)
+    mu, sd, _ = media_desvio(np.vstack([serie_na_grade(r, "heater", grade) for r in torras]))
+    ax.plot(grade, mu, "k", lw=2.4, label=f"média (n={len(torras)})")
+    ax.fill_between(grade, mu - sd, mu + sd, color="k", alpha=0.12, lw=0)
+    ax.axhline(99.0, color="0.4", ls=":", lw=1.2, label="teto do dimmer (99 %)")
+    ax.plot([], [], "^", color="0.4", label="FC acústico (cheio) / fallback (vazado)")
+    ax.plot([], [], "x", color="0.4", mew=2, label="DROP")
+    ax.set_ylim(-3, 105)
+    ax.set_ylabel("potência da resistência [%]")
+    ax.set_xlabel("tempo desde a carga [s]")
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8, loc="upper right", ncol=2)
+    ax.set_title(f"{perfil} ({COR_ALVO[perfil]}): saída do atuador, {len(torras)} torras")
+    fig.tight_layout()
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+
+
+def plot_pot_medias(por_perfil: dict[str, list[dict]], out: Path) -> None:
+    fig, ax = plt.subplots(figsize=(11, 5.5))
+    for perfil, torras in por_perfil.items():
+        cor = COR_PERFIL[perfil]
+        grade = np.arange(0.0, max(r["t_fim"] for r in torras) + 1.0, 1.0)
+        mu, sd, _ = media_desvio(np.vstack([serie_na_grade(r, "heater", grade) for r in torras]))
+        ax.plot(grade, mu, color=cor, lw=2, label=f"{perfil} média (n={len(torras)})")
+        ax.fill_between(grade, mu - sd, mu + sd, color=cor, alpha=0.18, lw=0)
+        fc = [r["res"]["fc_time_s"] for r in torras if r["res"].get("fc_time_s") is not None]
+        if fc:
+            ax.axvline(np.mean(fc), color=cor, ls=":", lw=1.2)
+    ax.axhline(99.0, color="0.4", ls=":", lw=1.2, label="teto do dimmer (99 %)")
+    ax.set_ylim(-3, 105)
+    ax.set_ylabel("potência da resistência [%]")
+    ax.set_xlabel("tempo desde a carga [s]")
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=9, loc="upper right", ncol=2)
+    ax.set_title("Saída do atuador: média ± 1σ dos lotes; linha pontilhada vertical = FC médio")
+    fig.tight_layout()
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+
+
 def _f(v, casas: int = 2) -> str:
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return "—"
@@ -569,7 +632,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--saida", type=Path, help="pasta de saída (padrão: <base>/resultados)")
     ap.add_argument("--limiar", type=float, help="limiar do crack (threshold) se o log não tiver o STATUS")
     ap.add_argument("--settle", type=float, default=60.0, help="s ignorados após a carga no erro médio")
-    ap.add_argument("--ror-ylim", type=float, nargs=2, default=(-100, 50), metavar=("MIN", "MAX"))
+    ap.add_argument("--ror-ylim", type=float, nargs=2, default=(-5.0, 35.0), metavar=("MIN", "MAX"))
     ap.add_argument("--incluir-incompletas", action="store_true", help="mantém torras sem DROP")
     args = ap.parse_args(argv)
 
@@ -615,11 +678,17 @@ def main(argv: list[str] | None = None) -> int:
         png = saida / f"cor_{perfil}.png"
         plot_cor_perfil(perfil, torras, alvos_l.get(perfil), png)
         print(f"gráfico salvo em {png}")
+        png = saida / f"potencia_{perfil}.png"
+        plot_pot_perfil(perfil, torras, png)
+        print(f"gráfico salvo em {png}")
     png = saida / "media_perfis.png"
     plot_medias(por_perfil, esperadas, tuple(args.ror_ylim), png)
     print(f"gráfico salvo em {png}")
     png = saida / "cor_media_perfis.png"
     plot_cor_medias(por_perfil, alvos_l, png)
+    print(f"gráfico salvo em {png}")
+    png = saida / "potencia_media_perfis.png"
+    plot_pot_medias(por_perfil, png)
     print(f"gráfico salvo em {png}")
 
     stats = {p: estatisticas(t) for p, t in por_perfil.items()}
