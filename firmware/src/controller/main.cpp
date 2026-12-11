@@ -789,7 +789,7 @@ void setup() {
   xTaskCreatePinnedToCore(camRxTask, "camrx", 6144, nullptr, 3, nullptr, cfg::kCoreDsp);
 
   if (!g_settings.artisan_mode) {
-    Serial.println("# Torrador multissensorial - controlador pronto. HELP para comandos.");
+    Serial.println("# Torrador multimodal - controlador pronto. HELP para comandos.");
     printHeader();
   }
 }

@@ -1,7 +1,7 @@
-# Torrador de café de bancada com controle multissensorial
+# Torrador de café de bancada com controle multimodal
 
 Software do TCC **"Desenvolvimento de um torrador de café de bancada com controle de perfil em
-malha fechada baseado em análise multissensorial"**. Autores: Lucas Zarutzki Nunes e João Octavio
+malha fechada baseado em análise multimodal"**. Autores: Lucas Zarutzki Nunes e João Octavio
 Mazon. Orientador: Prof. Dr. Carlos Raimundo Erig Lima. Engenharia Mecatrônica, UTFPR, 2026.
 
 O torrador de leito fluidizado (30 g) segue um perfil de temperatura com PID + feedforward e reage

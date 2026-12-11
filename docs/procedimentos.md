@@ -11,7 +11,7 @@ Todos os comandos abaixo partem da raiz do repositório.
 1. `cd firmware; pio test -e native`: os 63 testes do PC devem passar. Na raiz,
    `python -m pytest tools/tests` (20 testes).
 2. Controlador: `pio run -e controller -t upload`, depois `pio device monitor`.
-   Deve aparecer `# Torrador multissensorial - controlador pronto` seguido de linhas `D,...` a cada segundo.
+   Deve aparecer `# Torrador multimodal - controlador pronto` seguido de linhas `D,...` a cada segundo.
 3. Câmera: desconecte os fios da UART do DevKit, ponha GPIO0 em GND e rode `pio run -e camera -t upload`.
    Tire o jumper, reinicie e religue os fios ao DevKit.
 4. Digite `STATUS` no monitor e confira:

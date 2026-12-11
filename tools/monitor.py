@@ -46,7 +46,7 @@ def hsv_para_hex(h_deg, s, v):
 class SupervisorTorrador(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Supervisório — Torrador Multissensorial (30 g)")
+        self.title("Supervisório — Torrador multimodal (30 g)")
         self.geometry("1280x740")
         self.configure(bg="#181a1f")
 
