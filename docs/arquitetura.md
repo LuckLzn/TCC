@@ -286,7 +286,7 @@ zero o timer não dispara o TRIAC, e há o fusível térmico no hardware.
 
 ## Protocolos
 
-### Câmera → controlador (UART, 115200 8N1)
+### Câmera → controlador (UART, 57600 8N1)
 `$CAM,<ms>,<H>,<S>,<V>,<L>,<a>,<b>,<frac_valida>,<n_ok>,<n_tot>*HH`, com checksum XOR no estilo
 NMEA. `n_ok` = quadros válidos usados na janela de 1 s, `n_tot` = quadros capturados. O formato
 antigo, sem os dois últimos campos, ainda é aceito.

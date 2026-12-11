@@ -8,8 +8,8 @@ Todos os comandos abaixo partem da raiz do repositório.
 
 ## 0. Gravação e verificação inicial
 
-1. `cd firmware; pio test -e native`: os 52 testes do PC devem passar. Na raiz,
-   `python -m pytest tools/tests` (17 testes).
+1. `cd firmware; pio test -e native`: os 63 testes do PC devem passar. Na raiz,
+   `python -m pytest tools/tests` (20 testes).
 2. Controlador: `pio run -e controller -t upload`, depois `pio device monitor`.
    Deve aparecer `# Torrador multissensorial - controlador pronto` seguido de linhas `D,...` a cada segundo.
 3. Câmera: desconecte os fios da UART do DevKit, ponha GPIO0 em GND e rode `pio run -e camera -t upload`.
@@ -29,7 +29,7 @@ Todos os comandos abaixo partem da raiz do repositório.
 
 ## 1. Caracterização e modelagem da planta (Fase 1)
 
-**Ensaio ao degrau em malha aberta** (seção 3.5.1), com 50 g de café verde e soprador fixo:
+**Ensaio ao degrau em malha aberta** (seção 3.5.1), com 30 g de café verde e soprador fixo:
 
 ```bash
 python tools/serial_logger.py --port COMx --step 60 --duration 1200 --label degrau60 --cmd "FAN;85"
@@ -122,7 +122,7 @@ se houver oscilação (reduzir Kp) ou atraso persistente (aumentar Ki, conferir 
 
 ## 4. Validação experimental (Fase 4)
 
-Protocolo (seção 3.5.4): café arábica peneira 16+, **30 g pesados em balança de 0,1 g** (50 g não
+Protocolo (seção 3.5.4): café arábica peneira 16+, **30 g pesados em balança de 0,1 g** (30 g não
 fluidiza bem na câmara; ajustar o RF-01 no texto), 5 lotes por perfil (HTST, MTMT, LTLT), câmara
 resfriada até a mesma temperatura inicial entre os lotes.
 

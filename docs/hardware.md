@@ -14,7 +14,7 @@
 | ESP32 DevKit v1 (30 pinos) | Controle: termopar, PID, dimmer, soprador, microfone/FFT, FSM, USB com o PC/Artisan | `firmware/src/controller` (`pio run -e controller`) |
 | ESP32-CAM (módulo ESP32-S + sensor **OV3660**, pinagem AI-Thinker) | Visão: cor média dos grãos (HSV + CIELAB) enviada por UART; interface web de ajuste | `firmware/src/camera` (`pio run -e camera`) |
 
-As duas placas se falam por UART (115200 8N1) e precisam de **GND comum**.
+As duas placas se falam por UART (57600 8N1) e precisam de **GND comum**.
 
 ## Pinagem do controlador (ESP32 DevKit v1)
 
@@ -41,9 +41,9 @@ Alimentação e acionamento:
 - **Microfone** (módulo com pré-amplificador, ex.: MAX4466 ou MAX9814): **3,3 V**, para que a saída
   (centrada em VCC/2) nunca passe da faixa do ADC. Ajuste o ganho para que o ruído do soprador
   fique bem abaixo da saturação.
-- **Soprador**: motor CC de 12 V acionado por **MOSFET IRLZ44N** (canal N, chaveamento no lado
-  baixo), com o gate comandado pelo **optoacoplador TIL111**, que isola o ESP32 do circuito de 12 V.
-  A potência vem da **fonte chaveada 12 V**, independente da rede do dimmer (seção 3.3 do TCC).
+- **Soprador**: motor CC de 20 V acionado por **MOSFET IRLZ44N** (canal N, chaveamento no lado
+  baixo), com o gate comandado pelo **optoacoplador TIL111**, que isola o ESP32 do circuito de 20 V.
+  A potência vem da **fonte chaveada 19,5 V**, independente da rede do dimmer (seção 3.3 do TCC).
   Recomendações: diodo de roda livre (ex.: 1N5819/UF4007) em antiparalelo com o motor e resistor de
   *pull-down* no gate (10 kΩ). Confira a polaridade do circuito do opto: o firmware considera que
   duty maior = mais ar. O PWM de 500 Hz é audível; ele fica abaixo da banda do detector de crack
@@ -74,13 +74,13 @@ bloquear a luz ambiente, ou use um anel de LED fixo. Posicione a ROI pela interf
 ```mermaid
 flowchart LR
   AC[Rede CA] --> DIM[Dimmer TRIAC\n+ zero-cross] --> RES[Resistência NiCr]
-  RES -.calor.-> CAM[(Câmara de leito\nfluidizado 50 g)]
+  RES -.calor.-> CAM[(Câmara de leito\nfluidizado 30 g)]
   TC[Termopar K] --> MAX[MAX6675] -->|SPI| ESP[ESP32 DevKit\nCore1: PID/FSM\nCore0: FFT]
   MIC[Microfone + pré] -->|ADC1/I2S| ESP
   ESP -->|gate| DIM
   DIM -->|ZC| ESP
-  ESP -->|PWM 500 Hz| OPT[TIL111] --> FET[IRLZ44N] --> MOT[Motor soprador 12 V]
-  PSU[Fonte 12 V] --> MOT
+  ESP -->|PWM 500 Hz| OPT[TIL111] --> FET[IRLZ44N] --> MOT[Motor soprador 19,5 V]
+  PSU[Fonte 19,5 V] --> MOT
   CAMB[ESP32-CAM OV3660] <-->|UART cor / comandos| ESP
   ESP <-->|USB| PC[PC: Artisan / logger / monitor]
   CAM -.imagem.-> CAMB
@@ -102,7 +102,7 @@ confirmar com as notas fiscais):
 | 5 | Módulo MAX6675 | 1 | 20,00 | 20,00 |
 | 6 | Módulo microfone de eletreto com pré-amplificador | 1 | 20,00 | 20,00 |
 | 7 | Módulo dimmer AC (TRIAC + zero-cross) | 1 | 55,00 | 55,00 |
-| 8 | Fonte chaveada 12 V / 5 A | 1 | 45,00 | 45,00 |
+| 8 | Fonte chaveada 19,5 V / 5 A | 1 | 45,00 | 45,00 |
 | 9 | Insumos (fios, conectores, solda, fenolite) | 1 | 35,00 | 35,00 |
 | 10 | Café arábica verde peneira 16+ (kg) | 3 | 60,00 | 180,00 |
 | 11 | **Driver do soprador**: TIL111 + IRLZ44N + diodo + resistores — *acréscimo* | 1 | ~15,00 | ~15,00 |

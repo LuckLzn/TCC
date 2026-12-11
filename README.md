@@ -4,13 +4,13 @@ Software do TCC **"Desenvolvimento de um torrador de café de bancada com contro
 malha fechada baseado em análise multissensorial"**. Autores: Lucas Zarutzki Nunes e João Octavio
 Mazon. Orientador: Prof. Dr. Carlos Raimundo Erig Lima. Engenharia Mecatrônica, UTFPR, 2026.
 
-O torrador de leito fluidizado (50 g) segue um perfil de temperatura com PID + feedforward e reage
+O torrador de leito fluidizado (30 g) segue um perfil de temperatura com PID + feedforward e reage
 ao próprio café: **ouve o first crack** (microfone + FFT) e **enxerga a cor** dos grãos (câmera,
 HSV/CIELAB) para decidir a fase de desenvolvimento e o ponto de corte (DTR, L\* ou BT máxima).
 
 ```
  termopar K ─ MAX6675 ─┐                            ┌─ dimmer TRIAC ─ resistência
- microfone ─ ADC1/I2S ─┤  ESP32 DevKit v1           ├─ TIL111 + IRLZ44N ─ soprador 12 V
+ microfone ─ ADC1/I2S ─┤  ESP32 DevKit v1           ├─ TIL111 + IRLZ44N ─ soprador 20 V
  ESP32-CAM (OV3660) ───┤  Core 1: PID + FSM + USB   ├─ USB ─ Artisan / logger / monitor Python
    (H,S,V,L*,a*,b*)    │  Core 0: FFT + UART câmera │
 ```
@@ -62,10 +62,10 @@ Passo a passo em [docs/procedimentos.md](docs/procedimentos.md).
 
 ## Estado da verificação
 
-- Lógica do firmware (`roaster_core`): **52 testes Unity** em 8 suítes, entre eles uma simulação em
+- Lógica do firmware (`roaster_core`): **63 testes Unity** em 8 suítes, entre eles uma simulação em
   malha fechada dos três perfis (erro médio de rastreamento de 0,1 a 0,5 °C com o modelo de referência
   K = 2,6 °C/%, τ = 90 s, θ = 8 s, dentro do RNF-01) e os cortes por DTR, L\*, matiz e BT máxima.
-- Ferramentas Python: 17 testes pytest (incluindo a checagem de que `default_profiles.h` está em dia
+- Ferramentas Python: 20 testes pytest (incluindo a checagem de que `default_profiles.h` está em dia
   com os JSON). Os scripts MATLAB rodam no GNU Octave e dão os mesmos parâmetros do Python.
 - Firmwares do ESP32 (`controller` e `camera`): escritos contra o Arduino-ESP32 2.0.17
   (`espressif32@6.9.0`) e em uso nos ensaios de bancada. Antes de ligar a resistência depois de
